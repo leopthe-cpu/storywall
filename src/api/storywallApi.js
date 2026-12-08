@@ -89,8 +89,8 @@ async function auth(call) {
   return data;
 }
 
-export async function signIn(email, password) {
-  return auth(getSupabase().auth.signInWithPassword({ email, password }));
+export async function signIn(email, password, captchaToken) {
+  return auth(getSupabase().auth.signInWithPassword({ email, password, ...(captchaToken ? { options: { captchaToken } } : {}) }));
 }
 
 // Creates the account and emails a 6-digit code (the "Confirm sign up"
@@ -101,12 +101,14 @@ export async function signIn(email, password) {
 // Oz 2026-10-19). `termsVersion`: the version of the Terms and Privacy
 // Policy the person agreed to (LEGAL_VERSION, src/lib/legal.js). Both are
 // kept on the account with the date, as a record of what was confirmed.
-export async function signUp(email, password, { ageConfirmed = false, termsVersion = null } = {}) {
+// `captchaToken`: the Turnstile token when sign-up protection is on (Captcha.jsx).
+export async function signUp(email, password, { ageConfirmed = false, termsVersion = null, captchaToken } = {}) {
   const now = new Date().toISOString();
   const data = await auth(getSupabase().auth.signUp({
     email,
     password,
     options: {
+      ...(captchaToken ? { captchaToken } : {}),
       data: {
         ...(ageConfirmed ? { age_confirmed_16: now } : {}),
         ...(termsVersion ? { terms_version: termsVersion, terms_accepted_at: now } : {}),
@@ -127,16 +129,16 @@ export async function verifySignupCode(email, code) {
   return auth(getSupabase().auth.verifyOtp({ email, token: code, type: 'email' }));
 }
 
-export async function resendSignupCode(email) {
-  return auth(getSupabase().auth.resend({ type: 'signup', email }));
+export async function resendSignupCode(email, captchaToken) {
+  return auth(getSupabase().auth.resend({ type: 'signup', email, ...(captchaToken ? { options: { captchaToken } } : {}) }));
 }
 
 // Password reset by code (replaces Base44's hosted page): Supabase emails a
 // 6-digit code (the "Reset password" template uses {{ .Token }}). For an
 // address with no account it sends nothing and still succeeds, so the
 // screen never reveals whether an account exists.
-export async function requestPasswordReset(email) {
-  return auth(getSupabase().auth.resetPasswordForEmail(email));
+export async function requestPasswordReset(email, captchaToken) {
+  return auth(getSupabase().auth.resetPasswordForEmail(email, captchaToken ? { captchaToken } : undefined));
 }
 
 // A correct code signs the user in (a recovery session), which is what

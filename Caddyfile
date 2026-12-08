@@ -30,7 +30,10 @@
 		# analytics.popmart.studio (2026-11-03): Umami's tracker script and
 		# its /api/send calls, Popmart's shared, cookie-free site analytics
 		# (src/lib/analytics.js).
-		Content-Security-Policy "default-src 'self'; script-src 'self' https://analytics.popmart.studio; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' https: https://analytics.popmart.studio wss://*.supabase.co; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+		# challenges.cloudflare.com (decision 40): Cloudflare Turnstile's script
+		# and its challenge frame on sign-up, sign-in and password reset
+		# (src/components/auth/Captcha.jsx), per Cloudflare's CSP guide.
+		Content-Security-Policy "default-src 'self'; script-src 'self' https://analytics.popmart.studio https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' https: https://analytics.popmart.studio wss://*.supabase.co; worker-src 'self' blob:; frame-src https://challenges.cloudflare.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
 		-Server
 	}
 
