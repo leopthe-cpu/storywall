@@ -6,8 +6,8 @@
 // LEGAL_VERSION is stored with each sign-up's consent; change it whenever
 // the Terms or the Privacy Policy change in substance.
 
-export const LEGAL_VERSION = '2026-10-21';
-export const LEGAL_UPDATED = 'October 21, 2026';
+export const LEGAL_VERSION = '2026-11-03';
+export const LEGAL_UPDATED = 'November 3, 2026';
 
 export const OPERATOR = 'Leonardo Thé';
 export const OPERATOR_PLACE = 'Ontario, Canada';
