@@ -79,6 +79,19 @@ jobs:
       - uses: supabase/setup-cli@v3
         with:
           version: 2.120.0
+      - name: Every function sets its entrypoint in config.toml
+        run: |
+          # The Supabase GitHub integration lower-cases function names from
+          # config.toml (structureStory -> structurestory) and then can't find
+          # the folder, so each function must name its entrypoint explicitly.
+          status=0
+          for dir in supabase/functions/*/; do
+            name=$(basename "$dir")
+            case "$name" in _*) continue ;; esac
+            grep -qx "entrypoint = \"./functions/$name/index.ts\"" supabase/config.toml \
+              || { echo "::error::supabase/config.toml: [functions.$name] needs entrypoint = \"./functions/$name/index.ts\""; status=1; }
+          done
+          exit $status
       - run: supabase start -x gotrue,realtime,imgproxy,mailpit,postgres-meta,studio,logflare,vector,supavisor,storage-api
       - name: Serve functions
         run: |
