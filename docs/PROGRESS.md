@@ -1,7 +1,7 @@
 ---
 project: Storywall
-updated: 2026-11-01
-summary: On staging (develop), not yet released: per-card sizes (1:1, 4:5, 9:16, 16:9), long pastes continuing on new cards, iPhone (HEIC) photos, copy and paste between cards, a new loading font, a licences page, access tiers (Free, Lifetime, Premium), pinned stories, text highlights, profile colours for Lifetime, the Premium analytics screen with traffic sources, view counting (on in staging only), the share screen after publishing with Premium image and LinkedIn PDF downloads, and the new Settings (Account, Theme presets). Next: Oz's phone tests, the privacy wording, then the release.
+updated: 2026-12-08
+summary: Launch prep. On staging, not yet released: everything since 21 October, now with Umami site analytics, the launch Privacy Policy, sign-up protection code (Turnstile, off until its keys are set) and an automatic reload when a release replaces files under an open tab. Production's database matches main and its GitHub integration is reconnected. Next: Oz's launch checklist below, then the release.
 ---
 
 ## Doing
@@ -10,6 +10,22 @@ summary: On staging (develop), not yet released: per-card sizes (1:1, 4:5, 9:16,
   Source: docs/decisions.md 34, 50, 51, 53; PRs 155, 164
 
 ## To do
+- [ ] LAUNCH 1. Merge the last open Storywall PRs (this file, then the docs rules) @me #launch
+  One at a time; each is green before it reaches you.
+- [ ] LAUNCH 2. Test on a phone (staging) @me #launch #testing
+  Pins, highlights, long paste, HEIC photo, copy/paste; Settings: Profile, Theme, leaving with unsaved changes; publish and share (link, caption, images, PDF); views from a private tab and Analytics. Also: does a left text box reopen with two taps?
+- [ ] LAUNCH 4. OK for Claude to set the production Umami website ID on Railway (VITE_UMAMI_WEBSITE_ID) @me #launch #analytics
+  Staging's is set and live. Also check that your staging visits show in Umami (this sandbox can't reach it).
+- [ ] LAUNCH 5. Turnstile: create the widget, site key into Railway (VITE_TURNSTILE_SITE_KEY), then the secret key into Supabase Auth's CAPTCHA setting, staging first @me #launch #security
+  The code is on staging (PR 176), off until the site key is set. Claude can set the site key on Railway; the secret key you put in Supabase yourself, only after staging has rebuilt with the site key, or every sign-in is refused.
+- [ ] LAUNCH 6. Release develop to production @me #launch #release
+  Then Claude runs the Popmart audits and Lighthouse and sends one line with the results.
+- [ ] LAUNCH 7. OK for Claude to deploy getPublicProfile and recordView to production, then set VIEW_TRACKING_ENABLED = true in production Supabase @me #launch
+  Only once the new Privacy Policy is live.
+- [ ] Staging test account: its sign-in is refused in Claude's new session ("invalid credentials"); check it and update it in the cloud environment's settings @me #testing
+  Claude's signed-in browser checks need it.
+- [ ] LAUNCH 8. Decide: launch free (tiers granted by admins) or paid (needs a payment provider) @me #launch #decision
+- [ ] After launch: lawyer review and business name in the Terms; Base44 shutdown; OK to import your own stories (decision 47) @me #legal
 - [ ] Every story starts with a cover, and a new editorial design system @claude #builder #design
   Source: docs/decisions.md 44
 - [ ] Send the "ticket" style reference image and editorial carousel examples @me #design
@@ -17,20 +33,12 @@ summary: On staging (develop), not yet released: per-card sizes (1:1, 4:5, 9:16,
 - [ ] Review Oz's four story drafts on staging, then OK the production import @me #content
   Planned to be re-made at 4:5 first.
   Source: docs/decisions.md 47
-- [ ] Release develop to production (templates PR 139, Context7 note PR 138) @me #release
-  Source: PRs 138–139
 - [ ] Upgrade React Router from v6 to v7 @claude #security #dependencies
   Clears 2 medium findings in the Popmart security audit (open redirect via a backslash in links, and a server-rendering issue). Low risk today: the only redirect target (`from` after sign-in) is set by the app, never read from a URL, and there is no server rendering. Major version: one PR after Railway builds resume, then a full staging test (sign-in, walls, builder, Generate).
   Source: Popmart security audit, 2026-10-22
 - [ ] Move to Tailwind CSS v4 @claude #dependencies #later
   Clears the 5 high and 3 medium audit findings, all in Tailwind v3's build tools (never shipped to browsers). No fix exists within Tailwind v3. Bigger change, so planned for later.
   Source: Popmart security audit, 2026-10-22
-- [ ] Sign-up protection: Cloudflare Turnstile CAPTCHA on sign-up, sign-in and password reset @claude #security #auth
-  Same rule for every project (decision 40). Passwords already need 10 characters here. Ship the code first, then switch CAPTCHA on in staging, test, release, then production.
-  Source: docs/decisions.md 40
-- [ ] Create a Turnstile widget and put its keys in Railway and Supabase @me #security #auth
-  Site key (public) goes in Railway as a VITE_ variable; secret key goes in each Supabase project's Auth settings. Optional: switch on leaked-password checking in production (Pro plan).
-  Source: docs/decisions.md 40
 - [ ] Faster AI steps: picture model and size, structuring model @claude #performance #ai
   Needs a small paid test (about $1–2) and Oz's OK first. Sonnet is kept unless a faster model passes the word-for-word check.
   Source: docs/performance-plan.md §B
@@ -58,12 +66,6 @@ summary: On staging (develop), not yet released: per-card sizes (1:1, 4:5, 9:16,
 - [ ] Payments for Lifetime (CA$4.99 one-time) and Premium (CA$8.99/month) @claude #payments #later
   Until then, admins grant tiers.
   Source: docs/decisions.md 50
-- [ ] Approve the Privacy Policy wording for view counting (or have the lawyer check it) before it goes live in production @me #legal #analytics
-  The policy says today that there are no analytics or tracking tools. Draft wording given in chat, 2026-10-30, plus one line for traffic sources.
-  Source: docs/decisions.md 34, 53
-- [ ] Test on a phone (staging): pin a story, highlight a word, paste a long text, add an iPhone (HEIC) photo, pick a theme and edit your profile in Settings (try leaving with unsaved changes), publish and share a story (link, caption, images, PDF), views and analytics; and whether a left text box reopens with two taps @me #testing
-  leopteh is admin, so it has every tier. Views only count from someone else (a private tab).
-  Source: PRs 147–164
 - [ ] Google Cloud account (for link safety checks) and a payment provider @me #later
   Source: docs/decisions.md 50
 - [ ] Per-person link previews for shared walls @claude #sharing
@@ -113,6 +115,16 @@ summary: On staging (develop), not yet released: per-card sizes (1:1, 4:5, 9:16,
   Source: CLAUDE.md "Open items / backlog"
 
 ## Done
+- [x] Production database checked before reconnecting its GitHub integration: the same 9 migrations as main, nothing missing @claude #release (2026-12-08)
+  Read-only query with Oz's OK; Oz then reconnected the integration.
+- [x] Site analytics with Popmart's Umami: page views and the sign-up-to-publish funnel, live on staging @claude #analytics (2026-12-08)
+  Source: PR 174
+- [x] Launch Privacy Policy: view counts, visit sources, Umami, Turnstile @claude #legal (2026-12-08)
+  Approved by Oz's merge. Source: PR 175
+- [x] Sign-up protection code: Cloudflare Turnstile on sign-up, sign-in and password reset (off until its keys are set) @claude #security #auth (2026-12-08)
+  Source: docs/decisions.md 40; PR 176
+- [x] A tab open during a release reloads once instead of "Something went wrong" @claude #bug (2026-12-08)
+  Source: PR 177
 - [x] Card sizes per card: 1:1, 4:5, 9:16, 16:9; format chooser in the Cards gallery @claude #builder (2026-10-27)
   Source: docs/decisions.md 45, 48; PRs 141–145
 - [x] Wall colours as named tokens (no visible change) @claude #wall (2026-10-28)
