@@ -17,7 +17,7 @@ Core pieces:
 ## Stack / hosting
 
 - React + Vite + Tailwind. **Live on the new stack since Oct 2026:** the app is hosted on Railway (production `storywall.io`, staging `web-staging-c748.up.railway.app`); Supabase provides auth, the Postgres database, file storage (`drafts` private, `public-media` public) and Edge Functions (`supabase/functions/*`); Resend sends email from `send.storywall.io`.
-- Two Supabase projects: staging and production. Database changes are migrations in `supabase/migrations/`, applied by the Supabase GitHub integration (`develop` → staging, `main` → production), with pgTAP tests in `supabase/tests/database/`. Edge Functions are deployed by hand (not by the integration).
+- Two Supabase projects: staging and production. Database changes are migrations in `supabase/migrations/`, applied by the Supabase GitHub integration (`develop` → staging, `main` → production), with pgTAP tests in `supabase/tests/database/`. Edge Functions are deployed by hand; the integration also tries to deploy them on each push, which failed until every function named its `entrypoint` in `supabase/config.toml` (Dec 2026), so check its run before relying on it.
 - Data model: tables in `supabase/migrations/20261009190000_initial_schema.sql` and later migrations. A story is a `posts` row whose `cards` jsonb holds `cards[]` → each card has `elements[]`; private notes live in `post_notes`.
 - Base44 (app id `6a161402f22a3ebcce243595`, app name "SW") is the frozen fallback until it is shut down (planned around 24 Oct 2026, depending on tests). `base44/` keeps its code for reference. See `docs/migration-plan.md` and `docs/decisions.md`.
 

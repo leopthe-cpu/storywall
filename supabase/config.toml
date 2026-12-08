@@ -415,41 +415,65 @@ enabled = true
 # format_options = "{\"keywordCase\":\"upper\",\"indent\":2,\"maxWidth\":180,\"commaStyle\":\"trailing\"}"
 
 # ── StoryWall Edge Functions (ports of base44/functions) ─────────────────
-# Deployed by the Supabase GitHub integration. Functions visitors call
-# without signing in check the publishable key in code instead of the
-# platform's JWT check (see supabase/functions/*/index.ts).
+# Deployed by the Supabase GitHub integration (develop -> staging, main ->
+# production) and, when needed, by hand with the CLI. Every function sets its
+# `entrypoint`: without it the integration lower-cases the folder name
+# (structureStory -> structurestory), finds no such folder and fails with
+# "failed to bundle function" (seen on every push from Oct to Dec 2026).
+# Functions visitors call without signing in check the publishable key in
+# code instead of the platform's JWT check (see supabase/functions/*/index.ts).
 [functions.checkUsername]
+entrypoint = "./functions/checkUsername/index.ts"
 verify_jwt = false
 
 [functions.getPublicProfile]
+entrypoint = "./functions/getPublicProfile/index.ts"
 verify_jwt = false
 
 [functions.recordView]
+entrypoint = "./functions/recordView/index.ts"
 verify_jwt = false
 
 [functions.searchProfiles]
+entrypoint = "./functions/searchProfiles/index.ts"
 verify_jwt = true
 
 [functions.setUsername]
+entrypoint = "./functions/setUsername/index.ts"
 verify_jwt = true
 
 [functions.registerMedia]
+entrypoint = "./functions/registerMedia/index.ts"
 verify_jwt = true
 
 [functions.resolveDraftMedia]
+entrypoint = "./functions/resolveDraftMedia/index.ts"
 verify_jwt = true
 
 [functions.publishStoryMedia]
+entrypoint = "./functions/publishStoryMedia/index.ts"
 verify_jwt = true
 
 [functions.structureStory]
+entrypoint = "./functions/structureStory/index.ts"
 verify_jwt = true
 
 [functions.generateImage]
+entrypoint = "./functions/generateImage/index.ts"
 verify_jwt = true
 
 [functions.suggestSkills]
+entrypoint = "./functions/suggestSkills/index.ts"
 verify_jwt = true
 
 [functions.deleteAccount]
+entrypoint = "./functions/deleteAccount/index.ts"
 verify_jwt = true
+
+[functions.generateJobImage]
+verify_jwt = true
+entrypoint = "./functions/generateJobImage/index.ts"
+
+[functions.startGeneration]
+verify_jwt = true
+entrypoint = "./functions/startGeneration/index.ts"
