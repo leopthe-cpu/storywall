@@ -7,6 +7,7 @@ import SkillsLoadingScreen from '@/components/creator/SkillsLoadingScreen';
 import GridBackdrop from '@/components/ui/GridBackdrop';
 import BackButton from '@/components/ui/BackButton';
 import BusyLabel from '@/components/ui/BusyLabel';
+import { trackEvent } from '@/lib/analytics';
 
 const MAX_REFRESHES = 3;
 const MAX_TOTAL_SELECTED = 5;
@@ -296,6 +297,7 @@ export default function PostFlowSheet({ cards, editingPostId, draftId, initialTi
       if (draftId && draftId !== editingPostId) {
         try {await deletePost(draftId);} catch (e) {console.error('Failed to delete draft:', e);}
       }
+      trackEvent('story_published');
       // The wall opens the share screen for this story (decision 53).
       onPublished(user.username || user.id, postId);
     } catch (e) {

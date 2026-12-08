@@ -53,6 +53,11 @@ Core pieces:
 - Lifetime owners see each story's unique views on their wall (`my_story_view_totals`).
 - Traffic sources (decision 53): links copied from Storywall carry `?via=` (`li`, `ig`, `x`, `email`, `link`; `withVia` in `src/lib/visitSource.js`). The wall reads it once per page load and removes it from the address bar; without it, the referring site's domain, else `direct`. Story views send it as `source`; `record_story_view` counts it per day in `story_source_days`; Premium reads it through `my_story_sources` ("Where your visitors came from" in Analytics).
 
+## Site analytics (Umami, Oz 2026-11-03)
+
+- Visits, pages, sources, devices and the funnel are counted by Popmart's shared, self-hosted Umami (`https://analytics.popmart.studio`, cookie-free), separately from the story views authors see. `src/lib/analytics.js` loads its tracker only when `VITE_UMAMI_WEBSITE_ID` is set at build time (one website per environment), with search and hash left out of URLs; the CSP allows that host in `script-src` and `connect-src`.
+- Custom events, names only, no personal data (`trackEvent`): `signed_up`, `email_verified`, `onboarding_done`, `story_published`, `story_shared`, `generate_started`, `template_used`, `download_images`, `download_pdf`. The funnel (home → /signup → signed_up → email_verified → onboarding_done → story_published → story_shared) is set up in Umami. A new key action gets an event here.
+
 ## Share screen and card image export (decision 53)
 
 - "Share your story" (`src/components/profile/ShareStorySheet.jsx`) opens on the wall right after a publish (the builder navigates with `state.shareStory`; "Don't show this again" is kept in this browser, `src/lib/shareStory.js`) and from a published story's ⋯ menu (`StoryKebab` "Share"). Copy link (`/<username>/<storyId>`, a route that opens the wall on that story) and an editable caption (cover headline, link, tags as hashtags; never reworded by the app).
