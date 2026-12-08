@@ -1,7 +1,7 @@
 ---
 project: Storywall
 updated: 2026-12-08
-summary: Launch prep. On staging, not yet released: everything since 21 October, now with Umami site analytics, the launch Privacy Policy, sign-up protection code (Turnstile, off until its keys are set) and an automatic reload when a release replaces files under an open tab. Production's database matches main and its GitHub integration is reconnected. Next: Oz's launch checklist below, then the release.
+summary: Launch prep. On staging, not yet released: everything since 21 October, now with Umami site analytics, the launch Privacy Policy, sign-up protection (Turnstile, on in staging) and an automatic reload when a release replaces files under an open tab. Production's database matches main and its GitHub integration is reconnected. Next: Oz's launch checklist below, then the release.
 ---
 
 ## Doing
@@ -16,8 +16,8 @@ summary: Launch prep. On staging, not yet released: everything since 21 October,
   Pins, highlights, long paste, HEIC photo, copy/paste; Settings: Profile, Theme, leaving with unsaved changes; publish and share (link, caption, images, PDF); views from a private tab and Analytics. Also: does a left text box reopen with two taps?
 - [ ] LAUNCH 4. OK for Claude to set the production Umami website ID on Railway (VITE_UMAMI_WEBSITE_ID) @me #launch #analytics
   Staging's is set and live. Also check that your staging visits show in Umami (this sandbox can't reach it).
-- [ ] LAUNCH 5. Turnstile: create the widget, site key into Railway (VITE_TURNSTILE_SITE_KEY), then the secret key into Supabase Auth's CAPTCHA setting, staging first @me #launch #security
-  The code is on staging (PR 176), off until the site key is set. Claude can set the site key on Railway; the secret key you put in Supabase yourself, only after staging has rebuilt with the site key, or every sign-in is refused.
+- [ ] LAUNCH 5. Turnstile in production: after the release, OK for Claude to set the site key on Railway production, then you put the same secret key in production Supabase (Auth → Bot and Abuse Protection) @me #launch #security
+  On and tested on staging (2026-12-08). Same widget and keys for both sites. Secret key in Supabase only after production has rebuilt with the site key, or every sign-in is refused.
 - [ ] LAUNCH 6. Release develop to production @me #launch #release
   Then Claude runs the Popmart audits and Lighthouse and sends one line with the results.
 - [ ] LAUNCH 7. OK for Claude to deploy getPublicProfile and recordView to production, then set VIEW_TRACKING_ENABLED = true in production Supabase @me #launch
@@ -123,6 +123,7 @@ summary: Launch prep. On staging, not yet released: everything since 21 October,
   Approved by Oz's merge. Source: PR 175
 - [x] Sign-up protection code: Cloudflare Turnstile on sign-up, sign-in and password reset (off until its keys are set) @claude #security #auth (2026-12-08)
   Source: docs/decisions.md 40; PR 176
+- [x] Turnstile switched on in staging: site key on Railway, secret key in Supabase; Oz tested sign-in, sign-up and reset on staging @me @claude #security #auth (2026-12-08)
 - [x] A tab open during a release reloads once instead of "Something went wrong" @claude #bug (2026-12-08)
   Source: PR 177
 - [x] Card sizes per card: 1:1, 4:5, 9:16, 16:9; format chooser in the Cards gallery @claude #builder (2026-10-27)
