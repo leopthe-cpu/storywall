@@ -9,6 +9,7 @@ import useDocumentTitle from '@/lib/useDocumentTitle';
 import PageLoader from '@/components/ui/PageLoader';
 import { LEGAL_VERSION } from '@/lib/legal';
 import { trackEvent } from '@/lib/analytics';
+import { CaptchaWidget, useCaptchaToken } from '@/components/auth/Captcha';
 
 // /signup — the single entry point for "Claim your wall" (homepage field,
 // username pre-filled via ?username=) and the nav's "Get started" link (no
@@ -42,7 +43,8 @@ export default function SignUp() {
   // A checkbox rather than a birth date, so we don't collect a date of birth
   // we have no other use for. On the lawyer-review list.
   const [agreed, setAgreed] = useState(false);
-  const canSubmit = email.trim() && password && agreed;
+  const captcha = useCaptchaToken();
+  const canSubmit = email.trim() && password && agreed && captcha.ready;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -56,13 +58,14 @@ export default function SignUp() {
     setBusy(true);
     setError('');
     try {
-      const { needsCode } = await signUp(email.trim(), password, { ageConfirmed: true, termsVersion: LEGAL_VERSION });
+      const { needsCode } = await signUp(email.trim(), password, { ageConfirmed: true, termsVersion: LEGAL_VERSION, captchaToken: captcha.token });
       trackEvent('signed_up');
       if (!needsCode) { finishAuth(target); return; }
       setStage('verify');
     } catch (err) {
       setError(authErrorMessage(err, "Couldn't create your account. Try again."));
     }
+    captcha.reset();
     setBusy(false);
   };
 
@@ -113,6 +116,7 @@ export default function SignUp() {
               </span>
             </label>
             {error && <p className="text-red-500 text-sm">{error}</p>}
+            <CaptchaWidget ref={captcha.ref} onToken={captcha.onToken} />
             <AuthButton disabled={!canSubmit} busy={busy} busyLabel="Creating account…">Create account</AuthButton>
             <p className="text-center text-sm text-[#8A877F]">
               Already have an account?{' '}
