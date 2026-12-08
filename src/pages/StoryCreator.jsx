@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect, useReducer } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router';
 import { ChevronLeft, ChevronRight, Plus, Undo2, Redo2, PerspectiveView, Keyboard, Clipboard } from '@/components/icons';
 import { ENABLE_DARK_MODE } from '@/lib/featureFlags';
 import { getMe, createPost, updatePost, invokeFunction, uploadPublicFile } from '@/api/storywallApi';

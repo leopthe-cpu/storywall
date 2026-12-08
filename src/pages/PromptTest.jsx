@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router';
 import { ChevronLeft, Image as ImageIcon, Download, X, Paperclip } from '@/components/icons';
 import PixelSpinner from '@/components/ui/PixelSpinner';
 import PageLoader from '@/components/ui/PageLoader';

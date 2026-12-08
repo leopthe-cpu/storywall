@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router';
 import { getPost } from '@/api/storywallApi';
 import { getSupabase } from '@/api/supabaseClient';
 import { toast } from '@/components/ui/use-toast';

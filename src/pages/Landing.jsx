@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router';
 import UsernameClaimField from '@/components/landing/UsernameClaimField';
 import SwipeableCards from '@/components/landing/SwipeableCards';
 import useDocumentTitle from '@/lib/useDocumentTitle';

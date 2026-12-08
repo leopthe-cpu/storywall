@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router';
 import { getMe, invokeFunction } from '@/api/storywallApi';
 import { saveUsername } from '@/lib/usernameApi';
 import { Pencil, Check, X, AlertCircle } from '@/components/icons';

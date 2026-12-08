@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router';
 import { ArrowRight } from '@/components/icons';
 import { PixelSparkles as Sparkles } from '@/components/icons-pixel-empty';
 

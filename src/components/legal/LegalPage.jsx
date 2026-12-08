@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import useDocumentTitle from '@/lib/useDocumentTitle';
 import { LEGAL_UPDATED } from '@/lib/legal';
 import GridBackdrop from '@/components/ui/GridBackdrop';

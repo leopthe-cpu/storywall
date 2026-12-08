@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router';
 import { invokeFunction } from '@/api/storywallApi';
 import { Search, Lock } from '@/components/icons';
 

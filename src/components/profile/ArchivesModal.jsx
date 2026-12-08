@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router';
 import { X, RotateCcw, Trash2 } from '@/components/icons';
 import { getMe, filterPosts, updatePost, deletePost, getPostForEditing } from '@/api/storywallApi';
 import { motion } from 'framer-motion';
