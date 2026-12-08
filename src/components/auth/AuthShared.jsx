@@ -2,6 +2,7 @@ import { useState, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { verifySignupCode, resendSignupCode } from '@/api/storywallApi';
 import BusyLabel from '@/components/ui/BusyLabel';
+import { trackEvent } from '@/lib/analytics';
 
 // Shared pieces for StoryWall's own sign-in / sign-up screens (split-screen
 // layout; replaces Base44's hosted login page, which can't be styled).
@@ -177,6 +178,7 @@ export function VerifyCodeForm({ email, target, onBack }) {
     setError('');
     try {
       await verifySignupCode(email, code.trim());
+      trackEvent('email_verified');
       finishAuth(target);
     } catch (err) {
       setError(authErrorMessage(err, "That code didn't work. Check it and try again."));

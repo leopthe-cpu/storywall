@@ -3,6 +3,7 @@ import { getSupabase } from '@/api/supabaseClient';
 import { buildAICards, getStyleTemplate, pickStyleVariant } from '@/lib/aiStyleTemplates';
 import { themeColors, withTheme } from '@/lib/colorPalettes';
 import { markMissingPictures, placeAttachments } from '@/lib/generatePipeline';
+import { trackEvent } from '@/lib/analytics';
 
 // Generate as a server job, step 4 (docs/performance-plan.md, part A): the
 // browser starts the job (startGeneration), then follows its row in
@@ -40,6 +41,7 @@ export async function startJob({ text, attachments, postId, theme }) {
       ...(postId ? { postId } : {}),
       ...(colors ? { theme: colors } : {}),
     });
+    trackEvent('generate_started');
     return { jobId: data.jobId, postId: data.postId };
   } catch (e) {
     const running = e?.response?.data?.jobId;

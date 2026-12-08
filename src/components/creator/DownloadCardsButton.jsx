@@ -6,6 +6,7 @@ import CardThumb from '@/components/creator/CardThumb';
 import { saveCardImages, saveCardsPdf } from '@/lib/cardExport';
 import { useCardFormat } from '@/components/creator/CardFormatContext';
 import { cardSizeOf, getCardSize } from '@/lib/cardGeometry';
+import { trackEvent } from '@/lib/analytics';
 
 // "Download all cards as images" — a Premium feature on the share screen
 // (decisions 50, 53). The caller decides visibility; this renders nothing
@@ -163,6 +164,7 @@ export default function DownloadCardsButton({ cards, tokens, title, className = 
         setProgress(nodes.length);
         if (format === 'pdf') await saveCardsPdf(blobs, sizes, titleRef.current);
         else await saveCardImages(blobs, titleRef.current);
+        trackEvent(format === 'pdf' ? 'download_pdf' : 'download_images');
         setStatus('idle');
         onDoneRef.current?.();
       } catch (e) {
