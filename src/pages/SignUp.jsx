@@ -8,6 +8,7 @@ import { LogOut } from 'lucide-react';
 import useDocumentTitle from '@/lib/useDocumentTitle';
 import PageLoader from '@/components/ui/PageLoader';
 import { LEGAL_VERSION } from '@/lib/legal';
+import { trackEvent } from '@/lib/analytics';
 
 // /signup — the single entry point for "Claim your wall" (homepage field,
 // username pre-filled via ?username=) and the nav's "Get started" link (no
@@ -56,6 +57,7 @@ export default function SignUp() {
     setError('');
     try {
       const { needsCode } = await signUp(email.trim(), password, { ageConfirmed: true, termsVersion: LEGAL_VERSION });
+      trackEvent('signed_up');
       if (!needsCode) { finishAuth(target); return; }
       setStage('verify');
     } catch (err) {

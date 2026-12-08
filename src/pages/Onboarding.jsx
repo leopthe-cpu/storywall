@@ -13,6 +13,7 @@ import PixelSpinner from '@/components/ui/PixelSpinner';
 import PageLoader from '@/components/ui/PageLoader';
 import useDocumentTitle from '@/lib/useDocumentTitle';
 import BusyLabel from '@/components/ui/BusyLabel';
+import { trackEvent } from '@/lib/analytics';
 
 // Desktop side-panel caption per step. Step 1 shows a photo; steps 2–5 show a
 // live preview of the profile being built.
@@ -359,6 +360,7 @@ export default function Onboarding() {
         clearDraft(currentUserId);
         deleteServerDraft(currentUserId);
         checkAppState();
+        trackEvent('onboarding_done');
         navigate(`/${updatedUser.username}`);
         return;
       }

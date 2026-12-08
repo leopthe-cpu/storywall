@@ -26,6 +26,7 @@ import PixelSpinner from '@/components/ui/PixelSpinner';
 import useDocumentTitle from '@/lib/useDocumentTitle';
 import { useToast } from '@/components/ui/use-toast';
 import { heicToJpeg, HEIC_FAILED_MESSAGE } from '@/lib/heicConvert';
+import { trackEvent } from '@/lib/analytics';
 
 // Dimmed overlay + spinner shown over the card while a draft is being opened.
 // Waits ~150ms before appearing so a fast open doesn't flash it.
@@ -1191,6 +1192,7 @@ export default function StoryCreator() {
     setCurrentCardIndex(Math.min(cardIndex, migratedCards.length - 1));
     setSelectedElementId(null);
     setAppliedTemplateId(template.id);
+    trackEvent('template_used');
     setAppliedDraftId(null);
     resetBaseline(migratedCards, migratedTokens);
 

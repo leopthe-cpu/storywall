@@ -5,6 +5,7 @@ import CardThumb from '@/components/creator/CardThumb';
 import { CardFormatProvider } from '@/components/creator/CardFormatContext';
 import { cardAspectRatio, cardSizeOf } from '@/lib/cardGeometry';
 import { storyShareUrl, storyCaption, coverHeadline, shareAfterPublishSkipped, setShareAfterPublishSkipped } from '@/lib/shareStory';
+import { trackEvent } from '@/lib/analytics';
 
 const DownloadCardsButton = lazy(() => import('@/components/creator/DownloadCardsButton'));
 
@@ -31,6 +32,7 @@ export default function ShareStorySheet({ post, username, isPremium, afterPublis
       await navigator.clipboard.writeText(text);
       setCopyFailed(false);
       setCopied(what);
+      trackEvent('story_shared');
       setTimeout(() => setCopied((c) => (c === what ? null : c)), 2000);
     } catch {
       // Clipboard blocked (old browser, no permission): the link and the
