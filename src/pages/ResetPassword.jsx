@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useLocation, Link } from 'react-router-dom';
+import { useLocation, Link } from 'react-router';
 import { ImagePanel } from '@/components/signup/SidePanel';
 import { AuthColumn, AuthInput, AuthButton, OtpInput, authErrorMessage, finishAuth } from '@/components/auth/AuthShared';
 import { requestPasswordReset, verifyPasswordResetCode, setNewPassword } from '@/api/storywallApi';

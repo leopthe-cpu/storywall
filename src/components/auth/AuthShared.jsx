@@ -1,5 +1,5 @@
 import { useState, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { verifySignupCode, resendSignupCode } from '@/api/storywallApi';
 import BusyLabel from '@/components/ui/BusyLabel';
 import { trackEvent } from '@/lib/analytics';

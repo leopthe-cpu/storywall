@@ -1,5 +1,5 @@
 import { PixelSparkles as Sparkles } from '@/components/icons-pixel-empty';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router';
 
 // Empty stories state for a profile. The owner sees a call-to-action to create
 // their first story; a visitor just sees "No stories yet". A tag filter with no

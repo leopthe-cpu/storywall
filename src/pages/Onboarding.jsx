@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router';
 import { getMe, updateMe, invokeFunction, listOnboardingDrafts, createOnboardingDraft, updateOnboardingDraft, deleteOnboardingDraft } from '@/api/storywallApi';
 import { saveUsername } from '@/lib/usernameApi';
 import { useAuth } from '@/lib/AuthContext';

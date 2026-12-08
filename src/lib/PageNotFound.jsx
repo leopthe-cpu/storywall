@@ -1,4 +1,4 @@
-import { useLocation } from 'react-router-dom';
+import { useLocation } from 'react-router';
 import { getMe } from '@/api/storywallApi';
 import { useQuery } from '@tanstack/react-query';
 
