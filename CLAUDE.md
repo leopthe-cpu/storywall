@@ -144,6 +144,33 @@ On Base44, any card/element field not declared in `base44/entities/Post.jsonc` w
 - Leave a comment explaining WHY on non-obvious logic; most recent code does.
 - Be explicit about what's untested.
 
+## Code comments, docs and tests (Oz, 2026-11-04)
+
+The goal: someone minimally technical can find their way around, and a first technical hire understands the code straight away.
+
+- **Comments:**
+  - Every file starts with a short header comment: what it is for and how it fits in.
+  - Every exported function and component has a JSDoc comment.
+  - Comments explain why, not what, especially business, privacy and security rules, with a link to the doc or decision the rule comes from.
+- **Docs:**
+  - Each top-level folder has a README.
+  - Docs (this file, `docs/`, READMEs) are updated in the same PR as the code.
+  - Technical decisions go in `docs/decisions.md`.
+- **Tests:**
+  - **Write them for:** business logic, data mapping (card and element fields), security and tier rules, and database policies (pgTAP in `supabase/tests/database/`).
+  - **Bug fixes:** every bug fix gets a regression test.
+  - **Skip them for:** trivial wiring and pure layout. The PR then says why and how it was checked instead, for example a headless-browser run.
+  - **Gap:** there is no unit-test runner for the app code yet (only pgTAP and the Playwright suite in `e2e/`); adding Vitest is the first step.
+- **Existing code:** older files are brought up to this standard area by area, in their own PRs.
+
+## Code review (Oz, 2026-11-04/05)
+
+- **Order:**
+  1. My own review of every diff against `docs/review-checklist.md`.
+  2. Oz merges.
+- **Comments:** answer every review comment, with the fix or the reason it stays.
+- **No Copilot:** Copilot code review is not used for Storywall (Oz, 2026-11-05: too expensive).
+
 ## Release checks (Oz, 2026-11-02)
 
 Every change gets a performance and a security check, as set out in `docs/RELEASE_CHECKS.md` in the `leopthe-cpu/popmart.studio` repository (the rule for all of Oz's projects). In short:
