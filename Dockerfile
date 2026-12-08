@@ -9,6 +9,10 @@ COPY . .
 # service variables to the build only when they're declared here).
 ARG VITE_SUPABASE_URL
 ARG VITE_SUPABASE_PUBLISHABLE_KEY
+# Umami site analytics, one website per environment (src/lib/analytics.js).
+ARG VITE_UMAMI_WEBSITE_ID
+# Cloudflare Turnstile site key (public), sign-up protection (Captcha.jsx).
+ARG VITE_TURNSTILE_SITE_KEY
 RUN npm run build
 
 FROM caddy:2.11.4-alpine

@@ -2,6 +2,8 @@ import { useState, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { verifySignupCode, resendSignupCode } from '@/api/storywallApi';
 import BusyLabel from '@/components/ui/BusyLabel';
+import { trackEvent } from '@/lib/analytics';
+import { CaptchaWidget, useCaptchaToken } from '@/components/auth/Captcha';
 
 // Shared pieces for StoryWall's own sign-in / sign-up screens (split-screen
 // layout; replaces Base44's hosted login page, which can't be styled).
@@ -169,6 +171,7 @@ export function VerifyCodeForm({ email, target, onBack }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [resent, setResent] = useState(false);
+  const captcha = useCaptchaToken();
 
   const submit = async (e) => {
     e.preventDefault();
@@ -177,6 +180,7 @@ export function VerifyCodeForm({ email, target, onBack }) {
     setError('');
     try {
       await verifySignupCode(email, code.trim());
+      trackEvent('email_verified');
       finishAuth(target);
     } catch (err) {
       setError(authErrorMessage(err, "That code didn't work. Check it and try again."));
@@ -186,12 +190,14 @@ export function VerifyCodeForm({ email, target, onBack }) {
 
   const resend = async () => {
     setError('');
+    if (!captcha.ready) { setError('Complete the security check first.'); return; }
     try {
-      await resendSignupCode(email);
+      await resendSignupCode(email, captcha.token);
       setResent(true);
     } catch (err) {
       setError(authErrorMessage(err, "Couldn't resend the code. Try again in a minute."));
     }
+    captcha.reset();
   };
 
   return (
@@ -204,6 +210,8 @@ export function VerifyCodeForm({ email, target, onBack }) {
         <OtpInput value={code} onChange={setCode} length={6} autoFocus />
         {error && <p className="text-red-300 text-sm">{error}</p>}
         <AuthButton disabled={code.trim().length < 4} busy={busy} busyLabel="Verifying…">Verify and continue</AuthButton>
+        {/* For "send a new code" only (Supabase checks CAPTCHA on resend). */}
+        {!resent && <CaptchaWidget ref={captcha.ref} onToken={captcha.onToken} />}
         <div className="flex justify-between text-sm">
           <button type="button" onClick={onBack} className="text-[#F4F2EC]/70 hover:text-[#F4F2EC] transition-colors">Use a different email</button>
           <button type="button" onClick={resend} disabled={resent} className="text-[#F4F2EC] font-medium underline disabled:no-underline disabled:text-[#F4F2EC]/50">

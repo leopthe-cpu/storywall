@@ -25,7 +25,7 @@ const PUBLIC_BUCKET = 'public-media';
 // these; username goes through the setUsername function).
 const PROFILE_FIELDS = [
   'full_name', 'display_name', 'headline', 'bio', 'location', 'profile_image',
-  'skills', 'links', 'is_private',
+  'skills', 'links', 'is_private', 'wall_theme',
 ];
 
 // Base44 record fields that have no column here. author_id is set by the
@@ -89,8 +89,8 @@ async function auth(call) {
   return data;
 }
 
-export async function signIn(email, password) {
-  return auth(getSupabase().auth.signInWithPassword({ email, password }));
+export async function signIn(email, password, captchaToken) {
+  return auth(getSupabase().auth.signInWithPassword({ email, password, ...(captchaToken ? { options: { captchaToken } } : {}) }));
 }
 
 // Creates the account and emails a 6-digit code (the "Confirm sign up"
@@ -101,12 +101,14 @@ export async function signIn(email, password) {
 // Oz 2026-10-19). `termsVersion`: the version of the Terms and Privacy
 // Policy the person agreed to (LEGAL_VERSION, src/lib/legal.js). Both are
 // kept on the account with the date, as a record of what was confirmed.
-export async function signUp(email, password, { ageConfirmed = false, termsVersion = null } = {}) {
+// `captchaToken`: the Turnstile token when sign-up protection is on (Captcha.jsx).
+export async function signUp(email, password, { ageConfirmed = false, termsVersion = null, captchaToken } = {}) {
   const now = new Date().toISOString();
   const data = await auth(getSupabase().auth.signUp({
     email,
     password,
     options: {
+      ...(captchaToken ? { captchaToken } : {}),
       data: {
         ...(ageConfirmed ? { age_confirmed_16: now } : {}),
         ...(termsVersion ? { terms_version: termsVersion, terms_accepted_at: now } : {}),
@@ -127,16 +129,16 @@ export async function verifySignupCode(email, code) {
   return auth(getSupabase().auth.verifyOtp({ email, token: code, type: 'email' }));
 }
 
-export async function resendSignupCode(email) {
-  return auth(getSupabase().auth.resend({ type: 'signup', email }));
+export async function resendSignupCode(email, captchaToken) {
+  return auth(getSupabase().auth.resend({ type: 'signup', email, ...(captchaToken ? { options: { captchaToken } } : {}) }));
 }
 
 // Password reset by code (replaces Base44's hosted page): Supabase emails a
 // 6-digit code (the "Reset password" template uses {{ .Token }}). For an
 // address with no account it sends nothing and still succeeds, so the
 // screen never reveals whether an account exists.
-export async function requestPasswordReset(email) {
-  return auth(getSupabase().auth.resetPasswordForEmail(email));
+export async function requestPasswordReset(email, captchaToken) {
+  return auth(getSupabase().auth.resetPasswordForEmail(email, captchaToken ? { captchaToken } : undefined));
 }
 
 // A correct code signs the user in (a recovery session), which is what
@@ -155,12 +157,13 @@ export async function signOut() {
   return check(await getSupabase().auth.signOut({ scope: 'local' }));
 }
 
-// What the UI may show about the signed-in user: { is_admin, is_premium }.
+// What the UI may show about the signed-in user: { is_admin, is_premium,
+// is_lifetime } (tiers are separate, decision 50; admins have all three).
 export async function myAccess() {
-  if (!(await currentUser())) return { is_admin: false, is_premium: false };
+  if (!(await currentUser())) return { is_admin: false, is_premium: false, is_lifetime: false };
   const rows = check(await getSupabase().rpc('my_access'));
   const row = Array.isArray(rows) ? rows[0] : rows;
-  return { is_admin: !!row?.is_admin, is_premium: !!row?.is_premium };
+  return { is_admin: !!row?.is_admin, is_premium: !!row?.is_premium, is_lifetime: !!row?.is_lifetime };
 }
 
 // The signed-in user's own profile plus their email (from Supabase Auth,
@@ -336,8 +339,8 @@ export async function invokeFunction(name, body) {
 // ---------- Walls
 
 // The same fields getPublicProfile returns for a public wall.
-const WALL_PROFILE_FIELDS = 'id, username, full_name, display_name, headline, bio, location, skills, links, profile_image';
-const WALL_POST_FIELDS = 'id, author_id, title, status, cards, color_tokens, cover_image, tags, display_order, ai_generated, generation_style, created_at, updated_at';
+const WALL_PROFILE_FIELDS = 'id, username, full_name, display_name, headline, bio, location, skills, links, profile_image, wall_theme';
+const WALL_POST_FIELDS = 'id, author_id, title, status, cards, color_tokens, cover_image, tags, display_order, pinned_at, ai_generated, generation_style, card_size, created_at, updated_at';
 
 // A wall as the page shows it: { status: 'public' | 'private' | 'not_found',
 // user, posts }. Visitors get exactly what getPublicProfile returns. The
@@ -356,6 +359,25 @@ export async function getWall(username) {
   const posts = check(await sb.from('posts').select(WALL_POST_FIELDS)
     .eq('author_id', user.id).eq('status', 'published'));
   return { status: 'public', user: own, posts };
+}
+
+// The signed-in author's unique views per story (Lifetime, decision 50):
+// { [post_id]: count }. Empty for everyone else (the database decides).
+export async function myStoryViewTotals() {
+  const rows = check(await getSupabase().rpc('my_story_view_totals')) || [];
+  return Object.fromEntries(rows.map((r) => [r.post_id, Number(r.unique_views) || 0]));
+}
+
+// The signed-in Premium author's daily story and card views (decisions 34,
+// 50): rows { post_id, day, card_index, views, unique_views }. Empty for
+// everyone else (the database decides).
+export async function myStoryAnalytics(days = 90) {
+  return check(await getSupabase().rpc('my_story_analytics', { p_days: days })) || [];
+}
+
+// Story views by traffic source (decision 53), Premium only like the above.
+export async function myStorySources(days = 90) {
+  return check(await getSupabase().rpc('my_story_sources', { p_days: days })) || [];
 }
 
 // ---------- File uploads (each user writes only inside their own folder)

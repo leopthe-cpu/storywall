@@ -4,6 +4,8 @@ import MiniatureStrip from '@/components/creator/MiniatureStrip';
 import { buildTemplateCards } from '@/lib/storyTemplates';
 import { buildFrameworkTemplate, isFrameworkTemplate } from '@/lib/frameworkTemplates';
 import { ChevronLeft, ChevronRight } from '@/components/icons';
+import { CardFormatProvider } from '@/components/creator/CardFormatContext';
+import { LEGACY_CARD_SIZE, cardSizeOf, fitCard } from '@/lib/cardGeometry';
 
 const THUMB_SIZE = 28;
 const GAP = 4;
@@ -11,18 +13,18 @@ const STEP = THUMB_SIZE + GAP;
 
 // The cards a template row previews. Framework templates are laid out by the
 // generated-story engine, which waits for fonts, so they arrive a moment later.
-function useTemplateCards(template) {
+function useTemplateCards(template, cardSize) {
   const framework = isFrameworkTemplate(template);
   const plain = useMemo(() => (framework ? [] : buildTemplateCards(template, true)), [template.id, framework]);
   const [laidOut, setLaidOut] = useState([]);
   useEffect(() => {
     if (!framework) return undefined;
     let alive = true;
-    buildFrameworkTemplate(template)
+    buildFrameworkTemplate(template, cardSize)
       .then(({ cards }) => { if (alive) setLaidOut(cards); })
       .catch((e) => console.error('[TemplateRow] template layout failed:', e));
     return () => { alive = false; };
-  }, [template.id, framework]);
+  }, [template.id, framework, cardSize]);
   return framework ? laidOut : plain;
 }
 
@@ -31,10 +33,24 @@ function useTemplateCards(template) {
 // Tapping the row opens the template into the builder at card 1.
 // Tapping a miniature opens the template at that specific card.
 // Both actions autosave the current story first.
-export default function TemplateRow({ template, onApply, appliedTemplateId, currentCardIndex }) {
+// A template is previewed at the size the story made from it will have
+// (`cardSize`, see StoryCreator's templateCardSize). The older plain
+// templates (storyTemplates.js) are only laid out on square cards.
+export default function TemplateRow({ cardSize, ...props }) {
+  const size = isFrameworkTemplate(props.template) ? cardSize : LEGACY_CARD_SIZE;
+  return (
+    <CardFormatProvider value={size}>
+      <TemplateRowBody {...props} cardSize={size} />
+    </CardFormatProvider>
+  );
+}
+
+function TemplateRowBody({ template, onApply, appliedTemplateId, currentCardIndex, cardSize }) {
   const isApplied = appliedTemplateId === template.id;
-  const templateCards = useTemplateCards(template);
+  const templateCards = useTemplateCards(template, cardSize);
   const coverCard = templateCards[0];
+  // The cover in its size, fitted in a 4:5 box 56 px wide.
+  const cover = fitCard(cardSizeOf(coverCard, cardSize), 56, 70);
 
   const [offset, setOffset] = useState(0);
   const rowRef = useRef(null);
@@ -67,8 +83,8 @@ export default function TemplateRow({ template, onApply, appliedTemplateId, curr
       }`}
     >
       {/* Cover thumbnail — always the first card, fixed */}
-      <div className="w-14 h-14 rounded-lg overflow-hidden flex-shrink-0 border border-white/10">
-        {coverCard ? <CardThumb card={coverCard} displaySize={56} /> : <div className="w-full h-full bg-white/5" />}
+      <div className="rounded-lg overflow-hidden flex-shrink-0 border border-white/10" style={cover}>
+        {coverCard ? <CardThumb card={coverCard} displaySize={cover.width} /> : <div className="w-full h-full bg-white/5" />}
       </div>
 
       {/* Name + miniature strip with position indicator + pagination arrows.

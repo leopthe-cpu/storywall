@@ -13,6 +13,8 @@ import ImageSkeleton from '@/components/ui/ImageSkeleton';
 import PixelSpinner from '@/components/ui/PixelSpinner';
 import { cssFontFamily } from '@/lib/fontLibrary';
 import { textLineHeight } from '@/lib/cardLayout';
+import { MIN_TYPING_FONT, cutAtWord } from '@/lib/textOverflow';
+import { HighlightedText, remapHighlights, applyHighlight, removeHighlightRange, setActiveTextEditor, clearActiveTextEditor } from '@/lib/textHighlights';
 
 // Corner handles (blue circles) resize the display box (displayWidth/Height).
 // Edge handles (green pills) crop (clipTop/Bottom/Left/Right). The two sets
@@ -102,20 +104,22 @@ function cornerStyle(id) {
 // you can still grab and resize a picture that's larger than the frame. Edge
 // (crop) handles sit at the middle of the part of their edge that's actually
 // on the card.
-function imageHandlePositions({ left, top, width, height, sf }) {
-  const C = REFERENCE_CARD_SIZE;
+function imageHandlePositions({ left, top, width, height, sf, refHeight }) {
+  const CW = REFERENCE_CARD_SIZE, CH = refHeight;
   const m = 10 / sf; // keep handle centres ~10 screen px inside the card
-  const clampToCard = (v) => Math.min(C - m, Math.max(m, v));
-  const visibleMid = (a, b) => (Math.max(a, 0) + Math.min(b, C)) / 2;
+  const clampX = (v) => Math.min(CW - m, Math.max(m, v));
+  const clampY = (v) => Math.min(CH - m, Math.max(m, v));
+  const visibleMidX = (a, b) => (Math.max(a, 0) + Math.min(b, CW)) / 2;
+  const visibleMidY = (a, b) => (Math.max(a, 0) + Math.min(b, CH)) / 2;
   const L = left, T = top, R = left + width, B = top + height;
   const points = {
     nw: [L, T], ne: [R, T], sw: [L, B], se: [R, B],
-    n: [visibleMid(L, R), T], s: [visibleMid(L, R), B],
-    w: [L, visibleMid(T, B)], e: [R, visibleMid(T, B)],
+    n: [visibleMidX(L, R), T], s: [visibleMidX(L, R), B],
+    w: [L, visibleMidY(T, B)], e: [R, visibleMidY(T, B)],
   };
   const out = {};
   for (const [id, [x, y]] of Object.entries(points)) {
-    out[id] = { left: (clampToCard(x) - L) * sf, top: (clampToCard(y) - T) * sf, transform: 'translate(-50%, -50%)' };
+    out[id] = { left: (clampX(x) - L) * sf, top: (clampY(y) - T) * sf, transform: 'translate(-50%, -50%)' };
   }
   return out;
 }
@@ -151,7 +155,7 @@ function computeEstimatedFontSize(content, displayWidth, availableHeight) {
   return Math.max(8, Math.min(128, estimated));
 }
 
-export default function DraggableElement({ element, scale = 1, isSelected, onSelect, onUpdate, canvasBounds, cardSize, autoEdit, onAutoEditConsumed, cardBg, onDragStateChange, onCenterGuideChange, onAlignGuideChange, onHoldChange, hiddenByHold = false, availableHeight, tokens, isHovered, onHover }) {
+export default function DraggableElement({ element, scale = 1, isSelected, onSelect, onUpdate, canvasBounds, cardSize, refHeight = REFERENCE_CARD_SIZE, autoEdit, onAutoEditConsumed, cardBg, onDragStateChange, onCenterGuideChange, onAlignGuideChange, onHoldChange, hiddenByHold = false, availableHeight, tokens, isHovered, onHover, onTextOverflow }) {
   const elRef = useRef(null);
   const contentRef = useRef(null);
   // Lazy-init: when this element mounts already flagged for auto-edit (a
@@ -182,6 +186,14 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
   const holdTimerRef = useRef(null);
   const pressingRef = useRef(false);
   const prevContentRef = useRef(element.content || '');
+  // True while handleInput runs for a paste (see handlePaste).
+  const pastingRef = useRef(false);
+  // The latest element, for commits from effects and listeners.
+  const elementRef = useRef(element);
+  elementRef.current = element;
+  // Highlights set from the Text panel while typing, saved with the text
+  // on the commit that follows (see highlightSelection below).
+  const pendingHighlightsRef = useRef(null);
   const hasSizedRef = useRef(false);
   // Mirrors of `editing` and the latest onUpdate, readable from the unmount
   // cleanup below (which otherwise only sees the first render's values).
@@ -284,11 +296,62 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
   // missing from every save. So: commit when the box is deselected while
   // still editing, and as a last resort when it unmounts mid-edit. Reads the
   // live DOM text when available, else the last text handleInput recorded.
+  // Highlights follow the words as the text is edited (textHighlights.jsx).
+  const highlightsFor = (text) => {
+    const pending = pendingHighlightsRef.current;
+    pendingHighlightsRef.current = null;
+    if (pending) return pending;
+    const el = elementRef.current;
+    return el.highlights?.length ? remapHighlights(el.highlights, el.content || '', text) : undefined;
+  };
   const commitLiveText = () => {
     const node = contentRef.current;
     const text = node ? node.innerText : prevContentRef.current;
-    onUpdateRef.current?.({ content: text, font_size_locked: true });
+    const highlights = highlightsFor(text);
+    onUpdateRef.current?.({ content: text, font_size_locked: true, ...(highlights ? { highlights } : null) });
   };
+
+  // While this box is being typed into, the Text panel can highlight the
+  // words selected in it. The selection is measured in the same text that
+  // gets saved (innerText): two marker characters are dropped in at its
+  // ends, found in innerText, and taken out again. Then the box commits, so
+  // the highlight shows at once (highlights aren't drawn while typing).
+  useEffect(() => {
+    if (!editing || element.type !== 'text') return undefined;
+    const editor = {
+      elementId: element.id,
+      highlightSelection(color) {
+        const node = contentRef.current;
+        const sel = window.getSelection();
+        if (!node || !sel?.rangeCount) return false;
+        const range = sel.getRangeAt(0);
+        if (range.collapsed || !node.contains(range.startContainer) || !node.contains(range.endContainer)) return false;
+        const startAt = range.cloneRange(); startAt.collapse(true);
+        const endAt = range.cloneRange(); endAt.collapse(false);
+        const endMark = document.createTextNode('\uE001');
+        const startMark = document.createTextNode('\uE000');
+        endAt.insertNode(endMark);
+        startAt.insertNode(startMark);
+        const marked = node.innerText;
+        startMark.remove();
+        endMark.remove();
+        node.normalize();
+        const start = marked.indexOf('\uE000');
+        const end = marked.indexOf('\uE001') - 1;
+        if (start < 0 || end <= start) return false;
+        const text = node.innerText;
+        const el = elementRef.current;
+        const base = remapHighlights(el.highlights, el.content || '', text);
+        pendingHighlightsRef.current = color
+          ? applyHighlight(base, start, end, color, text.length)
+          : removeHighlightRange(base, start, end);
+        node.blur();
+        return true;
+      },
+    };
+    setActiveTextEditor(editor);
+    return () => clearActiveTextEditor(editor);
+  }, [editing, element.id, element.type]);
   useEffect(() => {
     if (isSelected || !editing) return;
     const node = contentRef.current;
@@ -467,17 +530,20 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
       // didn't already take (card center wins). A snap that would push the
       // element past its drag limits is ignored.
       const targets = dragStart.current.alignTargets || { x: [], y: [] };
-      const tol = (ALIGN_SNAP_REF / REFERENCE_CARD_SIZE) * 100;
+      // Tolerance in % of the card along each axis (x is % of the width,
+      // y % of the height, which differ on a non-square card).
+      const tolX = (ALIGN_SNAP_REF / REFERENCE_CARD_SIZE) * 100;
+      const tolY = (ALIGN_SNAP_REF / refHeight) * 100;
       let alignV = [], alignH = [];
       if (!snapV && targets.x.length) {
-        const d = findAlignSnap([newX, newX + widthPct / 2, newX + widthPct], targets.x, tol);
+        const d = findAlignSnap([newX, newX + widthPct / 2, newX + widthPct], targets.x, tolX);
         if (d !== null && newX + d >= minX && newX + d <= 90) {
           newX += d;
           alignV = alignLines([newX, newX + widthPct / 2, newX + widthPct], targets.x);
         }
       }
       if (!snapH && targets.y.length) {
-        const d = findAlignSnap([newY, newY + heightPct / 2, newY + heightPct], targets.y, tol);
+        const d = findAlignSnap([newY, newY + heightPct / 2, newY + heightPct], targets.y, tolY);
         if (d !== null && newY + d >= minY && newY + d <= 90) {
           newY += d;
           alignH = alignLines([newY, newY + heightPct / 2, newY + heightPct], targets.y);
@@ -581,7 +647,7 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
     // picture down-right, away from your finger. Tracked in reference px on
     // the visible (post-crop) box, which is what x/y position.
     const origLeftRef = ((element.x ?? 0) / 100) * REFERENCE_CARD_SIZE;
-    const origTopRef = ((element.y ?? 0) / 100) * REFERENCE_CARD_SIZE;
+    const origTopRef = ((element.y ?? 0) / 100) * refHeight;
     const anchorRightRef = origLeftRef + (origW - origClipLeft - origClipRight);
     const anchorBottomRef = origTopRef + (origH - origClipTop - origClipBottom);
 
@@ -616,7 +682,7 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
       const newVisW = updates.displayWidth - (updates.clipLeft || 0) - (updates.clipRight || 0);
       const newVisH = updates.displayHeight - (updates.clipTop || 0) - (updates.clipBottom || 0);
       if (isLeft) updates.x = Math.round(((anchorRightRef - newVisW) / REFERENCE_CARD_SIZE) * 10000) / 100;
-      if (isTop) updates.y = Math.round(((anchorBottomRef - newVisH) / REFERENCE_CARD_SIZE) * 10000) / 100;
+      if (isTop) updates.y = Math.round(((anchorBottomRef - newVisH) / refHeight) * 10000) / 100;
       onUpdate(updates);
     };
 
@@ -660,7 +726,7 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
       // 'n' moves the top edge: increase clipTop, shift y down so the bottom stays fixed
       if (handleId === 'n') {
         clipTop = Math.max(0, Math.min(dH - orig.clipBottom - 20, orig.clipTop + dyRef));
-        newY = orig.y + (clipTop - orig.clipTop) / REFERENCE_CARD_SIZE * 100;
+        newY = orig.y + (clipTop - orig.clipTop) / refHeight * 100;
       }
       // 's' moves the bottom edge: top stays fixed (already correct)
       if (handleId === 's') {
@@ -697,6 +763,31 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
     window.addEventListener('pointerup', onUp);
   };
 
+  // Pastes come in as plain text: copied text (from a chat, a web page, a
+  // document) otherwise brings its own fonts, colours and paragraphs into
+  // the box while typing. Then the usual typing rules run (shrink to fit),
+  // except that a paste too long for the box continues on new cards
+  // (handleInput) instead of being refused.
+  const handlePaste = (e) => {
+    const text = (e.clipboardData?.getData('text/plain') || '').replace(/\r\n?/g, '\n');
+    e.preventDefault();
+    if (!text) return;
+    const node = e.currentTarget;
+    const sel = window.getSelection();
+    if (!sel.rangeCount || !node.contains(sel.anchorNode)) return;
+    const range = sel.getRangeAt(0);
+    range.deleteContents();
+    const textNode = document.createTextNode(text);
+    range.insertNode(textNode);
+    range.setStartAfter(textNode);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    node.normalize();
+    pastingRef.current = true;
+    try { handleInput({ target: node }); } finally { pastingRef.current = false; }
+  };
+
   const handleDoubleClick = (e) => {
     e.stopPropagation();
     if (element.type === 'text') setEditing(true);
@@ -706,9 +797,10 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
   // Position adjustment (moving the box to stay within bounds when it grows)
   // is handled in handleInput and the render, so the box can grow symmetrically
   // on all sides rather than being limited by its current position.
-  const safeZoneSize = REFERENCE_CARD_SIZE - 2 * SAFE_ZONE_INSET;
-  const maxTextWidth = safeZoneSize;
-  const maxTextHeight = safeZoneSize;
+  const safeZoneWidth = REFERENCE_CARD_SIZE - 2 * SAFE_ZONE_INSET;
+  const safeZoneHeight = refHeight - 2 * SAFE_ZONE_INSET;
+  const maxTextWidth = safeZoneWidth;
+  const maxTextHeight = safeZoneHeight;
 
   const handleInput = (e) => {
     const node = e.target;
@@ -729,13 +821,12 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
     // card. This only ever runs while typing (onInput) — once the user stops
     // or taps away, size and position are left exactly as they are.
     const padPx = Math.round(2 * scale);
-    const boxTopRef = Math.max(SAFE_ZONE_INSET, ((element.y ?? 20) / 100) * REFERENCE_CARD_SIZE);
+    const boxTopRef = Math.max(SAFE_ZONE_INSET, ((element.y ?? 20) / 100) * refHeight);
     const roomRef = currentHeight > 0
-      ? Math.min(currentHeight, safeZoneSize)
-      : Math.max(20, (REFERENCE_CARD_SIZE - SAFE_ZONE_INSET) - boxTopRef);
+      ? Math.min(currentHeight, safeZoneHeight)
+      : Math.max(20, (refHeight - SAFE_ZONE_INSET) - boxTopRef);
     const roomPx = roomRef * scale - padPx * 2;
     if (node.scrollHeight > roomPx + 1) {
-      const MIN_TYPING_FONT = 8;
       const baseSize = parseInt(element.font_size) || 14;
       // Measure candidate sizes directly on the live node (restored after),
       // so the result accounts for real wrapping, font and effects.
@@ -755,6 +846,33 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
       Object.assign(node.style, saved);
       if (best) {
         updates.font_size = String(best);
+      } else if (pastingRef.current && onTextOverflow) {
+        // A paste that doesn't fit even at the smallest size: keep the
+        // longest start that fits (cut between words) at that size, and hand
+        // the rest to the builder, which continues it on new cards. It used
+        // to be refused like an extra keystroke, which threw the paste away.
+        const full = node.innerText;
+        node.style.fontSize = `${MIN_TYPING_FONT * scale}px`;
+        node.style.lineHeight = String(textLineHeight(MIN_TYPING_FONT, element.line_height));
+        node.style.minHeight = '0px';
+        node.style.height = 'auto';
+        let lo = 1, hi = full.length - 1, fit = 0;
+        while (lo <= hi) {
+          const mid = Math.floor((lo + hi) / 2);
+          node.innerText = full.slice(0, mid);
+          if (node.scrollHeight <= roomPx + 1) { fit = mid; lo = mid + 1; } else { hi = mid - 1; }
+        }
+        Object.assign(node.style, saved);
+        const [kept, rest] = cutAtWord(full, Math.max(1, fit));
+        node.innerText = kept;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        range.collapse(false);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        updates.font_size = String(MIN_TYPING_FONT);
+        if (rest) onTextOverflow(rest, baseSize);
       } else {
         // Doesn't fit even at the minimum size — refuse the last keystroke.
         node.innerText = prevContentRef.current;
@@ -806,7 +924,7 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
 
     // Opposite (fixed) corner and dragged corner start, in reference px
     const origXpx = ((element.x ?? 16) / 100) * REFERENCE_CARD_SIZE;
-    const origYpx = ((element.y ?? 20) / 100) * REFERENCE_CARD_SIZE;
+    const origYpx = ((element.y ?? 20) / 100) * refHeight;
     const fixed = {
       nw: { x: origXpx + origW, y: origYpx + effectiveH },
       ne: { x: origXpx, y: origYpx + effectiveH },
@@ -826,7 +944,8 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
     const handleEl = e.currentTarget;
     try { handleEl.setPointerCapture(e.pointerId); } catch {}
 
-    const cardMax = REFERENCE_CARD_SIZE - SAFE_ZONE_INSET;
+    const cardMaxX = REFERENCE_CARD_SIZE - SAFE_ZONE_INSET;
+    const cardMaxY = refHeight - SAFE_ZONE_INSET;
 
     const onMove = (ev) => {
       const fx = (ev.clientX - canvas.left) / sf;
@@ -837,8 +956,8 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
       let newH = newW / aspect;
 
       // Clamp to card safe zone
-      newW = Math.min(newW, cardMax);
-      newH = Math.min(newH, cardMax);
+      newW = Math.min(newW, cardMaxX);
+      newH = Math.min(newH, cardMaxY);
 
       // Compute new position to keep the fixed corner in place
       let newXpx, newYpx;
@@ -849,13 +968,13 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
 
       // Clamp position to safe zone
       newXpx = Math.max(SAFE_ZONE_INSET, Math.min(REFERENCE_CARD_SIZE - SAFE_ZONE_INSET, newXpx));
-      newYpx = Math.max(SAFE_ZONE_INSET, Math.min(REFERENCE_CARD_SIZE - SAFE_ZONE_INSET, newYpx));
+      newYpx = Math.max(SAFE_ZONE_INSET, Math.min(refHeight - SAFE_ZONE_INSET, newYpx));
 
       onUpdate({
         displayWidth: Math.round(newW),
         displayHeight: Math.round(newH),
         x: Math.round(newXpx / REFERENCE_CARD_SIZE * 1000) / 10,
-        y: Math.round(newYpx / REFERENCE_CARD_SIZE * 1000) / 10,
+        y: Math.round(newYpx / refHeight * 1000) / 10,
       });
     };
 
@@ -890,13 +1009,14 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
     }
 
     const origXpx = ((element.x ?? 16) / 100) * REFERENCE_CARD_SIZE;
-    const origYpx = ((element.y ?? 20) / 100) * REFERENCE_CARD_SIZE;
+    const origYpx = ((element.y ?? 20) / 100) * refHeight;
     const startX = e.clientX;
     const startY = e.clientY;
     const handleEl = e.currentTarget;
     try { handleEl.setPointerCapture(e.pointerId); } catch {}
 
-    const cardMax = REFERENCE_CARD_SIZE - SAFE_ZONE_INSET;
+    const cardMaxX = REFERENCE_CARD_SIZE - SAFE_ZONE_INSET;
+    const cardMaxY = refHeight - SAFE_ZONE_INSET;
 
     const onMove = (ev) => {
       const dxRef = (ev.clientX - startX) / sf;
@@ -911,7 +1031,7 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
           newXpx = rightEdge - newW;
           if (newXpx < SAFE_ZONE_INSET) { newXpx = SAFE_ZONE_INSET; newW = rightEdge - SAFE_ZONE_INSET; }
         } else {
-          if (origXpx + newW > cardMax) newW = cardMax - origXpx;
+          if (origXpx + newW > cardMaxX) newW = cardMaxX - origXpx;
         }
         onUpdate({
           displayWidth: Math.round(newW),
@@ -926,11 +1046,11 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
           newYpx = bottomEdge - newH;
           if (newYpx < SAFE_ZONE_INSET) { newYpx = SAFE_ZONE_INSET; newH = bottomEdge - SAFE_ZONE_INSET; }
         } else {
-          if (origYpx + newH > cardMax) newH = cardMax - origYpx;
+          if (origYpx + newH > cardMaxY) newH = cardMaxY - origYpx;
         }
         onUpdate({
           displayHeight: Math.round(newH),
-          y: Math.round(newYpx / REFERENCE_CARD_SIZE * 1000) / 10,
+          y: Math.round(newYpx / refHeight * 1000) / 10,
         });
       }
     };
@@ -957,14 +1077,15 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
     const padPx = Math.round(2 * sf);
     const scrollHeight = node.scrollHeight;
     const newH = Math.round((scrollHeight + padPx * 2) / sf);
-    const safeZone = REFERENCE_CARD_SIZE - 2 * SAFE_ZONE_INSET;
-    onUpdate({ displayHeight: Math.max(0, Math.min(safeZone, newH)) });
+    onUpdate({ displayHeight: Math.max(0, Math.min(safeZoneHeight, newH)) });
   };
 
   const handleBlur = (e) => {
     const text = e.target.innerText;
     prevContentRef.current = text;
     const updates = { content: text };
+    const highlights = highlightsFor(text);
+    if (highlights) updates.highlights = highlights;
     // Any manual edit locks the font size wherever it currently sits. The
     // content-aware auto-estimate below (computeEstimatedFontSize) is only
     // meant to size an AI Generate-mode card's text on its initial, unedited
@@ -1078,16 +1199,17 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
     // A picture covering the whole card (e.g. "Fit to card") is a
     // background, not something to align other elements with.
     const imgLeft = ((element.x ?? 0) / 100) * REFERENCE_CARD_SIZE;
-    const imgTop = ((element.y ?? 0) / 100) * REFERENCE_CARD_SIZE;
+    const imgTop = ((element.y ?? 0) / 100) * refHeight;
     const coversCard = imgLeft <= 0.5 && imgTop <= 0.5
-      && imgLeft + visibleW >= REFERENCE_CARD_SIZE - 0.5 && imgTop + visibleH >= REFERENCE_CARD_SIZE - 0.5;
+      && imgLeft + visibleW >= REFERENCE_CARD_SIZE - 0.5 && imgTop + visibleH >= refHeight - 0.5;
 
     const handlePos = imageHandlePositions({
-      left: ((element.x ?? 0) / 100) * REFERENCE_CARD_SIZE,
-      top: ((element.y ?? 0) / 100) * REFERENCE_CARD_SIZE,
+      left: imgLeft,
+      top: imgTop,
       width: visibleW,
       height: visibleH,
       sf,
+      refHeight,
     });
 
     return (
@@ -1240,7 +1362,7 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
   const baseFontSize = element.font_size ? parseInt(element.font_size) : 14;
   // Safe-zone clamping of size and position — shared with CardThumb so the
   // published card places the box exactly where the editor shows it.
-  const { xPct: adjX, yPct: adjY, width: visWidth, height: visHeight } = getTextBoxLayout(element);
+  const { xPct: adjX, yPct: adjY, width: visWidth, height: visHeight } = getTextBoxLayout(element, refHeight);
 
   const textDeco = [
     element.font_underline ? 'underline' : '',
@@ -1252,7 +1374,7 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
   const textFontSize = baseFontSize * scale;
   const textWidthPx = visWidth * scale;
   const textHeightPx = visHeight > 0 ? visHeight * scale : undefined;
-  const maxTextHeightPx = safeZoneSize * scale;
+  const maxTextHeightPx = safeZoneHeight * scale;
   const padPx = Math.round(2 * scale);
 
   return (
@@ -1291,6 +1413,7 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
           suppressContentEditableWarning
           onBlur={handleBlur}
           onInput={handleInput}
+          onPaste={handlePaste}
           className={`outline-none whitespace-pre-wrap break-words ${editing ? 'cursor-text' : ''}`}
           style={{
             fontSize: textFontSize,
@@ -1317,7 +1440,9 @@ export default function DraggableElement({ element, scale = 1, isSelected, onSel
               spans can't be edited sanely), then re-warps on blur. */}
           {showWarp
             ? <WarpedText text={element.content || ''} warp={element.text_warp} amount={element.text_warp_amount} decoration={textDeco} />
-            : (element.content || '')}
+            : editing
+              ? (element.content || '')
+              : <HighlightedText text={element.content || ''} highlights={element.highlights} />}
         </div>
         {isEmpty && (
           <div

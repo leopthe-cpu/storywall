@@ -3,13 +3,15 @@ import { Plus, AlignLeft, AlignCenter, AlignRight } from '@/components/icons';
 import ColorPicker from '@/components/creator/ColorPicker';
 import ThumbMenu from '@/components/creator/ThumbMenu';
 import MinimalSlider from '@/components/creator/MinimalSlider';
-import { REFERENCE_CARD_SIZE } from '@/lib/cardGeometry';
+import { REFERENCE_CARD_SIZE, cardSizeOf, fitCard } from '@/lib/cardGeometry';
+import { useCardFormat, useCardSize } from '@/components/creator/CardFormatContext';
 import { cssFontFamily, getFontRole, isTitleOnlyFont } from '@/lib/fontLibrary';
 import FontPicker from '@/components/creator/panels/FontPicker';
 import SizeStepper from '@/components/creator/SizeStepper';
 import { resolveColor, findOrCreateToken } from '@/lib/colorTokens';
 import { TEXT_FX_LIST, TEXT_WARP_LIST, getTextEffectStyle, hasTextWarp } from '@/lib/textEffects';
 import WarpedText from '@/components/creator/WarpedText';
+import { HighlightedText, HIGHLIGHT_SWATCHES, getActiveTextEditor } from '@/lib/textHighlights';
 import { useDraftMedia } from '@/components/creator/DraftMediaContext';
 import { pickReadableTextColor, sampleImageColor } from '@/lib/colorContrast';
 import { textLineHeight } from '@/lib/cardLayout';
@@ -18,9 +20,10 @@ import { textLineHeight } from '@/lib/cardLayout';
 // plus the part of it (as 0..1 fractions of the source image) that's behind
 // the box — accounting for crop insets, zoom and object-fit cover — so its
 // colour can be sampled. Topmost photo wins. Rotation/flip are ignored.
-function photoBehindText(elements, xPct, yPct) {
-  const R = REFERENCE_CARD_SIZE / 100;
-  const tx0 = xPct * R, ty0 = yPct * R;
+// x is a % of the card's width (RX), y a % of its height (RY).
+function photoBehindText(elements, xPct, yPct, refHeight) {
+  const RX = REFERENCE_CARD_SIZE / 100, RY = refHeight / 100;
+  const tx0 = xPct * RX, ty0 = yPct * RY;
   const tx1 = Math.min(REFERENCE_CARD_SIZE, tx0 + REFERENCE_CARD_SIZE * 0.8), ty1 = ty0 + 26;
   const cx = (tx0 + tx1) / 2, cy = (ty0 + ty1) / 2;
   const photos = elements.filter((e) => e.type === 'image' && e.image_url)
@@ -28,7 +31,7 @@ function photoBehindText(elements, xPct, yPct) {
   for (const el of photos) {
     const dw = el.displayWidth ?? 192, dh = el.displayHeight ?? dw;
     const cl = el.clipLeft || 0, cr = el.clipRight || 0, ct = el.clipTop || 0, cb = el.clipBottom || 0;
-    const L = (el.x ?? 0) * R, T = (el.y ?? 0) * R;
+    const L = (el.x ?? 0) * RX, T = (el.y ?? 0) * RY;
     const W = dw - cl - cr, H = dh - ct - cb;
     if (cx < L || cx > L + W || cy < T || cy > T + H) continue;
     const zoom = (el.zoom ?? 100) / 100;
@@ -74,9 +77,11 @@ const TILE = 64;
 const THUMB_SCALE = TILE / REFERENCE_CARD_SIZE;
 const TYPE_SCALE = [8, 12, 16, 20, 24, 28, 32, 36, 40, 48];
 
-function TextThumb({ element, cardBg, tokens }) {
+// `width`: the tile's width (narrower for a 9:16 card), so text keeps its
+// size relative to the card.
+function TextThumb({ element, cardBg, tokens, width = TILE }) {
   const baseFontSize = element.font_size ? parseInt(element.font_size) : 14;
-  const scaledFontSize = Math.max(1, Math.round(baseFontSize * THUMB_SCALE));
+  const scaledFontSize = Math.max(1, Math.round(baseFontSize * THUMB_SCALE * width / TILE));
   const hasContent = !!(element.content && element.content.trim());
   const textDeco = [
     element.font_underline ? 'underline' : '',
@@ -104,7 +109,7 @@ function TextThumb({ element, cardBg, tokens }) {
       >
         {warped
           ? <WarpedText text={element.content} warp={element.text_warp} amount={element.text_warp_amount} decoration={textDeco} />
-          : (element.content || 'Text')}
+          : hasContent ? <HighlightedText text={element.content} highlights={element.highlights} /> : 'Text'}
       </div>
     </div>
   );
@@ -117,11 +122,19 @@ export default function TextPanel({
   cards = [], onNavigate,
   galleryResetToken,
   onUpdateElementById,
+  onCopyElement,
 }) {
   const { resolveMediaUrl } = useDraftMedia();
+  // Height of the card on screen (a new box is placed on it).
+  const refHeight = useCardSize(currentCard).height;
+  // Each text thumbnail has its card's shape, fitted in a TILE-wide 4:5 slot.
+  const fallbackSize = useCardFormat();
+  const tileBox = (card) => fitCard(cardSizeOf(card, fallbackSize), TILE, Math.round(TILE * 1.25));
   const tokensRef = useRef(tokens);
   tokensRef.current = tokens;
   const [tab, setTab] = useState('gallery');
+  // Shown under the Highlight swatches when nothing is selected to apply to.
+  const [highlightHint, setHighlightHint] = useState(false);
   const [showColorPicker, setShowColorPicker] = useState(false);
   // Holds the colorField name (e.g. 'text_fx_shadow_color') of whichever
   // effect's swatch was tapped, since multiple effects can be active at once
@@ -235,7 +248,7 @@ export default function TextPanel({
     const color = pickReadableTextColor(cardBg);
     const { token, tokens: newTokens } = findOrCreateToken(color, tokens);
     if (newTokens.length > tokens.length) onSetTokens?.(newTokens);
-    const behind = photoBehindText(els, xPct, yPct);
+    const behind = photoBehindText(els, xPct, yPct, refHeight);
     const newId = onAddElement({
       type: 'text',
       content: '',
@@ -381,6 +394,7 @@ export default function TextPanel({
                   card-position badge + kebab sit to the right instead of
                   centered below. */}
               {allTextElements.map(({ el, cardIdx, cardBg: elCardBg }) => {
+                const box = tileBox(cards[cardIdx]);
                 const isSelected = selectedElement?.id === el.id;
                 const onCurrentCard = cardIdx === currentCardIndex;
                 return (
@@ -390,9 +404,9 @@ export default function TextPanel({
                     className={`rounded-lg overflow-hidden border-2 transition-all cursor-pointer ${
                       isSelected ? 'border-emerald-400' : onCurrentCard ? 'border-emerald-400/40' : 'border-white/20 hover:border-white/50'
                     }`}
-                    style={{ width: TILE, height: TILE }}
+                    style={box}
                   >
-                    <TextThumb element={el} cardBg={elCardBg} tokens={tokens} />
+                    <TextThumb element={el} cardBg={elCardBg} tokens={tokens} width={box.width} />
                   </div>
                   <div className="flex flex-col items-start gap-1 pt-0.5">
                     <span
@@ -403,6 +417,7 @@ export default function TextPanel({
                       {cardIdx + 1}/{cards.length}
                     </span>
                     <ThumbMenu
+                      onCopy={onCopyElement && (() => onCopyElement(el))}
                       onDelete={() => onDeleteElement?.(el.id)}
                       addToCard={{
                         cards,
@@ -490,6 +505,41 @@ export default function TextPanel({
                     <Icon size={13} />
                   </button>
                 ))}
+              </div>
+
+              {/* Highlight (decision 51): marks the words selected while
+                  typing. The buttons don't take focus (pointer-down is
+                  cancelled), so the text box keeps its selection. Marker
+                  colours first, then the story's own colours. */}
+              <div>
+                <label className="text-white/30 text-[9px] uppercase tracking-wider mb-0.5 block">Highlight</label>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[...HIGHLIGHT_SWATCHES, ...[...new Set((tokens || []).map((t) => t.color).filter(Boolean))].filter((c) => !HIGHLIGHT_SWATCHES.includes(c)).slice(0, 5)].map((color) => (
+                    <button
+                      key={color}
+                      type="button"
+                      aria-label={`Highlight ${color}`}
+                      title="Highlight the selected words"
+                      onPointerDown={(e) => e.preventDefault()}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setHighlightHint(!getActiveTextEditor()?.highlightSelection(color))}
+                      className="w-6 h-6 rounded-[4px] border border-white/20 hover:scale-110 transition-transform"
+                      style={{ backgroundColor: color }}
+                    />
+                  ))}
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.preventDefault()}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setHighlightHint(!getActiveTextEditor()?.highlightSelection(null))}
+                    className="h-6 px-2 rounded-[4px] bg-white/10 text-white/70 text-[11px] hover:bg-white/15 transition-colors"
+                  >
+                    Remove
+                  </button>
+                </div>
+                {highlightHint && (
+                  <p className="text-white/40 text-[10px] mt-1">Select words in the text box first (tap it twice to type, then select).</p>
+                )}
               </div>
 
               {/* Layer order */}

@@ -1,13 +1,18 @@
 import { useState, useRef, useCallback, useEffect, useReducer } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, Plus, Undo2, Redo2, PerspectiveView, Keyboard } from '@/components/icons';
+import { ChevronLeft, ChevronRight, Plus, Undo2, Redo2, PerspectiveView, Keyboard, Clipboard } from '@/components/icons';
 import { ENABLE_DARK_MODE } from '@/lib/featureFlags';
 import { getMe, createPost, updatePost, invokeFunction, uploadPublicFile } from '@/api/storywallApi';
 import { registerMedia } from '@/lib/mediaLibrary';
 import CanvasArea, { REFERENCE_CARD_SIZE, SAFE_ZONE_INSET } from '@/components/creator/CanvasArea';
 import BottomIsland, { ISLAND_CHROME } from '@/components/creator/BottomIsland';
 import PostFlowSheet from '@/components/creator/PostFlowSheet';
+import { createPortal } from 'react-dom';
 import { DraftMediaProvider } from '@/components/creator/DraftMediaContext';
+import { getCardSize, cardSizeOf, fitCard, LEGACY_CARD_SIZE, DEFAULT_NEW_CARD_SIZE, LAYOUT_CARD_SIZES } from '@/lib/cardGeometry';
+import { splitForCards } from '@/lib/textOverflow';
+import { getTextBoxLayout } from '@/lib/textLayout';
+import { resizeCard } from '@/lib/cardResize';
 import { applyTemplateToStory } from '@/lib/storyTemplates';
 import { frameworkTemplateForStory, isFrameworkTemplate } from '@/lib/frameworkTemplates';
 import { aiCarouselBuilderEnabled } from '@/lib/featureFlags';
@@ -20,6 +25,8 @@ import { migrateToTokens, applyTokenColorChange, findOrCreateToken, resolveColor
 import PixelSpinner from '@/components/ui/PixelSpinner';
 import useDocumentTitle from '@/lib/useDocumentTitle';
 import { useToast } from '@/components/ui/use-toast';
+import { heicToJpeg, HEIC_FAILED_MESSAGE } from '@/lib/heicConvert';
+import { trackEvent } from '@/lib/analytics';
 
 // Dimmed overlay + spinner shown over the card while a draft is being opened.
 // Waits ~150ms before appearing so a fast open doesn't flash it.
@@ -82,6 +89,22 @@ function hasRealContent(cards) {
   });
 }
 
+// The card size a template story is laid out at (it starts a new story):
+// the size of the card on screen when the layout engine supports it
+// (LAYOUT_CARD_SIZES), otherwise the new-story default.
+function templateCardSizeFor(card) {
+  const size = cardSizeOf(card);
+  return LAYOUT_CARD_SIZES.includes(size) ? size : DEFAULT_NEW_CARD_SIZE;
+}
+
+// Cards of a stored story with their size written on each one (decision 45:
+// a card carries its own size). Cards saved before that take the story's
+// posts.card_size, so they look exactly as before; the next save keeps it.
+function withCardSizes(cards, storySize) {
+  const fallback = getCardSize(storySize).id;
+  return (cards || []).map((c) => (c.card_size ? c : { ...c, card_size: fallback }));
+}
+
 // Fields set asynchronously by image/video load handlers, not by user edits.
 // Stripped from the dirty comparison so metadata loads after a draft/template
 // apply don't make the story appear dirty.
@@ -111,8 +134,9 @@ const SAFE_ZONE_PCT = (SAFE_ZONE_INSET / REFERENCE_CARD_SIZE) * 100;
 // purgeEmptyText/purgeAllEmptyText strips it back out (card nav, tool
 // switch, and right before Publish/Update), so an untouched card never
 // actually ships an empty text box.
-const newCard = () => ({
+const newCard = (size = DEFAULT_NEW_CARD_SIZE) => ({
   id: `card-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  card_size: getCardSize(size).id,
   background_color: DEFAULT_CARD_COLOR,
   elements: [{
     id: `el-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -145,7 +169,7 @@ export default function StoryCreator() {
   // and text colors not updating.)
   const initialStoryState = useRef(null);
   if (!initialStoryState.current) {
-    const initialCards = editStory?.cards?.length ? editStory.cards : [newCard()];
+    const initialCards = editStory?.cards?.length ? withCardSizes(editStory.cards, editStory.card_size) : [newCard()];
     initialStoryState.current = editStory?.color_tokens?.length
       ? { cards: initialCards, tokens: editStory.color_tokens }
       : migrateToTokens(initialCards, []);
@@ -195,6 +219,8 @@ export default function StoryCreator() {
   const [showRegenerateChoice, setShowRegenerateChoice] = useState(false);
   const [aiGenerated, setAiGenerated] = useState(!!editStory?.ai_generated);
   const [generationStyle, setGenerationStyle] = useState(editStory?.generation_style || null);
+  // Size of the cards a Generate run lays out (notes screen, decision 45).
+  const [genCardSize, setGenCardSize] = useState(DEFAULT_NEW_CARD_SIZE);
 
   const screenH = typeof window !== 'undefined' ? window.innerHeight : 800;
   const screenW = typeof window !== 'undefined' ? window.innerWidth : 390;
@@ -239,11 +265,23 @@ export default function StoryCreator() {
   // card's size. DESKTOP_CARD_MAX is the size in Oz's reference layout (15.6"
   // laptop, ~1560x780 window): the biggest it should ever get, so it stops
   // growing on larger screens. Mobile sizing is untouched.
-  const cardSize = isDesktop
+  // The builder keeps the space a square card has always had (cardSlot, the
+  // same maths as before card sizes) and every card is fitted inside it
+  // (Oz, 2026-10-27): a 4:5 or 9:16 card is narrower, a 16:9 card shorter,
+  // so the panel and the layout never move when switching cards. On a phone,
+  // a tall card may also use free height above the panel (a tall screen, or
+  // the panel dragged down) up to its full width; on desktop it stays in the
+  // square.
+  const cardSlot = isDesktop
     ? clamp(Math.round(Math.min(screenH * 0.56, (screenW - DESKTOP_PANEL_WIDTH) * 0.6)), DESKTOP_CARD_MIN, DESKTOP_CARD_MAX)
     // Phone layout: unchanged for phones; on wider portrait screens (small
     // tablets) it's capped at the same maximum as desktop.
     : Math.min(DESKTOP_CARD_MAX, clamp(availableForCard, Math.round(screenW * CARD_MIN_RATIO), Math.round(screenW * CARD_MAX_RATIO)));
+  const currentCardSize = cardSizeOf(cards[currentCardIndex]);
+  const cardBox = fitCard(currentCardSize, cardSlot, isDesktop ? cardSlot : Math.max(cardSlot, availableForCard));
+  // CanvasArea takes the card's width; it derives the height from the size.
+  const cardSize = cardBox.width;
+  const cardHeight = cardBox.height;
   // Desktop optical balance: centre the card + add-card button as one group
   // (the button hangs ADD_CARD_REACH px off the card's right side), and sit
   // it a little above the middle of the WINDOW rather than of the area under
@@ -253,6 +291,11 @@ export default function StoryCreator() {
     : undefined;
 
   const currentCard = cards[currentCardIndex];
+  const templateCardSize = templateCardSizeFor(currentCard);
+  // The format chooser (Oz, 2026-10-27): adding a card or changing one's
+  // format dims the builder except the Cards gallery, which shows the four
+  // formats. { mode: 'add' } or { mode: 'change', index }; null = closed.
+  const [formatPicker, setFormatPicker] = useState(null);
 
   const updateCurrentCard = useCallback((updates) => {
     setCards((prev) => prev.map((c, i) => i === currentCardIndex ? { ...c, ...updates } : c));
@@ -437,6 +480,41 @@ export default function StoryCreator() {
     return newId;
   }, [cards]);
 
+  // Copy and paste of one element between cards (Oz, 2026-10-28). Copy
+  // (gallery ⋮ menu, or Ctrl/Cmd+C on a selected element) keeps a snapshot
+  // of the element and its card's size, in memory only, so it can be pasted
+  // any number of times, onto any card, even in another story. Paste (the
+  // button beside the card, or Ctrl/Cmd+V) puts a copy on the current card
+  // at the same place, keeping its shape and style; on a card of another
+  // size it's placed the way a card-size switch places it (resizeCard), so
+  // it never lands hanging off the card. Nothing touches the system
+  // clipboard: pasting text into a text box is unaffected.
+  const [copiedElement, setCopiedElement] = useState(null);
+  const copyElement = useCallback((element) => {
+    const card = cards.find((c) => c.elements?.some((e) => e.id === element.id));
+    setCopiedElement({ element: structuredClone(element), cardSize: cardSizeOf(card) });
+    toast({ title: 'Copied', description: 'Tap Paste beside the card to put it on any card.' });
+  }, [cards, toast]);
+  const pasteElement = useCallback(() => {
+    if (!copiedElement) return;
+    const target = cards[currentCardIndex];
+    if (!target) return;
+    let el = resizeCard({ elements: [copiedElement.element] }, copiedElement.cardSize, cardSizeOf(target)).card.elements[0];
+    // A card's empty text box (the one every new card starts with) would sit
+    // under the pasted element, so it goes, as it would on leaving the card.
+    const isEmptyText = (e) => e.type === 'text' && !(e.content && e.content.trim());
+    if (target.elements?.some(isEmptyText)) {
+      setCards((prev) => prev.map((c, i) => (i === currentCardIndex ? { ...c, elements: c.elements.filter((e) => !isEmptyText(e)) } : c)));
+    }
+    // Pasted onto a card that already has it at that very spot: offset it,
+    // like Duplicate, so the copy is visible.
+    if (target.elements?.some((e) => !isEmptyText(e) && e.x === el.x && e.y === el.y && e.type === el.type)) {
+      el = { ...el, x: Math.min(80, (el.x ?? 16) + 5), y: Math.min(80, (el.y ?? 16) + 5) };
+    }
+    duplicateElementToCard(el, currentCardIndex);
+    setActiveTool(el.type === 'text' ? 'text' : 'media');
+  }, [copiedElement, cards, currentCardIndex, duplicateElementToCard]);
+
   const reorderTextElements = useCallback((orderedIds) => {
     setCards((prev) => prev.map((c, i) => {
       if (i !== currentCardIndex) return c;
@@ -481,7 +559,7 @@ export default function StoryCreator() {
     if (cards.length === 1) {
       const { token, tokens: newTokens } = findOrCreateToken(DEFAULT_CARD_COLOR, colorTokens);
       if (newTokens.length > colorTokens.length) setColorTokens(newTokens);
-      setCards([{ ...newCard(), background_token: token.id }]);
+      setCards([{ ...newCard(cardSizeOf(cards[0])), background_token: token.id }]);
       return;
     }
     const next = cards.filter((_, i) => i !== index);
@@ -510,10 +588,78 @@ export default function StoryCreator() {
     setSelectedElementId(null);
   };
 
-  const addCard = () => {
+  // A paste too long for its text box even at the smallest size: the box
+  // kept what fits (DraggableElement) and `rest` continues on new cards
+  // inserted right after its card — same size, background and text style,
+  // the box at the top of each card, each piece as large as it can be up
+  // to the box's own size before the paste. The words are never changed.
+  const continueTextOnNewCards = useCallback((elementId, rest, maxSize) => {
+    const index = cardsRef.current.findIndex((c) => c.elements?.some((e) => e.id === elementId));
+    if (index < 0) return;
+    const src = cardsRef.current[index];
+    const el = src.elements.find((e) => e.id === elementId);
+    const height = getCardSize(cardSizeOf(src)).height;
+    const { width } = getTextBoxLayout(el, height);
+    const pieces = splitForCards(rest, el, width, height, maxSize);
+    const added = pieces.map((piece) => {
+      // Highlights are offsets into the original box's text, so they stay there.
+      const { displayHeight: _h, highlights: _hl, ...style } = el;
+      return {
+        ...src,
+        id: `card-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        backgroundImageId: undefined,
+        elements: [{
+          ...style,
+          id: `el-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          content: piece.text,
+          font_size: String(piece.size),
+          font_size_locked: true,
+          y: (SAFE_ZONE_INSET / height) * 100,
+        }],
+      };
+    });
+    if (!added.length) return;
+    setCards((prev) => {
+      const at = prev.findIndex((c) => c.id === src.id);
+      if (at < 0) return prev;
+      return [...prev.slice(0, at + 1), ...added, ...prev.slice(at + 1)];
+    });
+    toast({
+      title: added.length === 1 ? 'Text continued on a new card' : `Text continued on ${added.length} new cards`,
+      description: "It didn't fit on this card, so the rest is on the next.",
+    });
+  }, [toast]);
+
+  // Switches card `index` to another size. Elements keep their position and
+  // shape; any that would hang off are moved back on (resizeCard). One undo
+  // step, like any other edit.
+  const changeCardSize = useCallback((index, size) => {
+    setCards((prev) => prev.map((c, i) => (i === index && cardSizeOf(c) !== size
+      ? resizeCard(c, cardSizeOf(c), size).card
+      : c)));
+  }, []);
+
+  // Opens the format chooser: the Cards panel on its Gallery tab, nothing
+  // selected on the card.
+  const startFormat = (mode, index) => {
+    setSelectedElementId(null);
+    setActiveTool('cards');
+    setCardResetToken((t) => t + 1);
+    setFormatPicker({ mode, index });
+  };
+  const pickFormat = (size) => {
+    const picker = formatPicker;
+    setFormatPicker(null);
+    if (!picker) return;
+    if (picker.mode === 'add') addCard(size);
+    else changeCardSize(picker.index ?? currentCardIndex, size);
+  };
+
+  // `size`: the format picked in the format chooser.
+  const addCard = (size = DEFAULT_NEW_CARD_SIZE) => {
     const { token, tokens: newTokens } = findOrCreateToken(DEFAULT_CARD_COLOR, colorTokens);
     if (newTokens.length > colorTokens.length) setColorTokens(newTokens);
-    const c = { ...newCard(), background_token: token.id };
+    const c = { ...newCard(size), background_token: token.id };
     setCards((prev) => [...prev, c]);
     setCurrentCardIndex(cards.length);
     setSelectedElementId(null);
@@ -581,6 +727,30 @@ export default function StoryCreator() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [selectedElementId, deleteElement]);
+
+  // Ctrl/Cmd+C copies the selected element, Ctrl/Cmd+V pastes it onto the
+  // current card. Ignored while typing (the browser's own copy/paste of
+  // text) and when there's nothing to copy or paste.
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      const key = e.key.toLowerCase();
+      if (key !== 'c' && key !== 'v') return;
+      const active = document.activeElement;
+      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
+      if (key === 'c') {
+        if (!selectedElement || window.getSelection()?.toString()) return;
+        e.preventDefault();
+        copyElement(selectedElement);
+      } else {
+        if (!copiedElement) return;
+        e.preventDefault();
+        pasteElement();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedElement, copiedElement, copyElement, pasteElement]);
 
   // Dev-only: detect canvas elements that leaked outside their card container (DOM leak guard)
   useEffect(() => {
@@ -966,6 +1136,11 @@ export default function StoryCreator() {
   // isDirty: if clean, apply immediately; if dirty, show the confirmation modal.
 
   const applyTemplateContent = useCallback(async (template, cardIndex = 0) => {
+    // The new story's size, read before the current story is saved and
+    // replaced (see templateCardSize). Plain templates only exist at 1:1.
+    const size = isFrameworkTemplate(template)
+      ? templateCardSizeFor(cardsRef.current[currentCardIndexRef.current])
+      : LEGACY_CARD_SIZE;
     await flushActiveTextEdit();
     await cancelAutosave();
     // The template replaces the whole story, so the current one must be safely
@@ -987,7 +1162,7 @@ export default function StoryCreator() {
     if (isFrameworkTemplate(template)) {
       let laidOut;
       try {
-        laidOut = await frameworkTemplateForStory(template);
+        laidOut = await frameworkTemplateForStory(template, size);
       } catch (e) {
         console.error('[StoryCreator] template layout failed:', e);
         toast({ variant: 'destructive', title: "Couldn't open this template", description: 'Check your connection and try again.' });
@@ -1017,6 +1192,7 @@ export default function StoryCreator() {
     setCurrentCardIndex(Math.min(cardIndex, migratedCards.length - 1));
     setSelectedElementId(null);
     setAppliedTemplateId(template.id);
+    trackEvent('template_used');
     setAppliedDraftId(null);
     resetBaseline(migratedCards, migratedTokens);
 
@@ -1065,7 +1241,8 @@ export default function StoryCreator() {
       // that background save from touching the draft being opened.
       persistDraft();
       storyEpochRef.current += 1;
-      const { cards: migratedCards, tokens: migratedTokens } = migrateToTokens(draft.cards || [newCard()], draft.color_tokens || []);
+      const { cards: migratedCards, tokens: migratedTokens } = migrateToTokens(
+        draft.cards?.length ? withCardSizes(draft.cards, draft.card_size) : [newCard()], draft.color_tokens || []);
       setCards(migratedCards);
       setColorTokens(migratedTokens);
       setCurrentCardIndex(Math.min(cardIndex, migratedCards.length - 1));
@@ -1111,13 +1288,17 @@ export default function StoryCreator() {
 
   // ── AI Carousel Builder: Generate mode handlers ──
 
-  const handleAddAttachment = async (file) => {
+  const handleAddAttachment = async (picked) => {
     try {
-      const isVideo = file.type.startsWith('video/');
+      const isVideo = picked.type.startsWith('video/');
+      // iPhone (HEIC) photos become JPEGs, which the AI and every browser
+      // can read (heicConvert.js).
+      const file = isVideo ? picked : await heicToJpeg(picked);
       const { file_url } = await uploadPublicFile(file);
       setAttachments(prev => [...prev, { url: file_url, type: isVideo ? 'video' : 'image' }]);
     } catch (e) {
       console.error('[StoryCreator] attachment upload failed:', e);
+      if (/HEIC/.test(e?.message || '')) toast({ variant: 'destructive', ...HEIC_FAILED_MESSAGE });
     }
   };
 
@@ -1161,6 +1342,7 @@ export default function StoryCreator() {
           attachments,
           postId: draftIdRef.current,
           theme: genTheme,
+          cardSize: genCardSize,
           // Progress only arrives once the server job exists; from then on
           // leaving is safe, so the "Sit back" card can say so.
           onProgress: (p) => { setGenProgress(p); setGenCanLeave(true); },
@@ -1181,6 +1363,7 @@ export default function StoryCreator() {
           existingCards: editMode === 'edits_only' ? cards : [],
           existingStyleTemplate: editMode === 'edits_only' ? generationStyle : undefined,
           theme: genTheme,
+          cardSize: genCardSize,
           onProgress: (p) => setGenProgress(p),
         });
       }
@@ -1396,6 +1579,8 @@ export default function StoryCreator() {
           onRemoveAttachment={handleRemoveAttachment}
           theme={genTheme}
           onThemeChange={setGenTheme}
+          cardFormat={genCardSize}
+          onCardFormatChange={setGenCardSize}
         />
       ) : (
       <div className="flex-1 flex flex-col md:flex-row min-h-0">
@@ -1409,7 +1594,7 @@ export default function StoryCreator() {
         onPointerDown={(e) => { if (e.target === e.currentTarget) setSelectedElementId(null); }}
       >
         {!showPostFlow &&
-        <div className="relative" style={{ width: cardSize, height: cardSize, transform: desktopCardShift }}>
+        <div className="relative" style={{ width: cardSize, height: cardHeight, transform: desktopCardShift }}>
           <CanvasArea
             card={currentCard}
             cardSize={cardSize}
@@ -1427,24 +1612,44 @@ export default function StoryCreator() {
             onRetryImageGeneration={handleRetryImageGeneration}
             autoEditId={autoEditId}
             onAutoEditConsumed={() => setAutoEditId(null)}
+            onTextOverflow={continueTextOnNewCards}
             tokens={colorTokens} />
           {loadingDraft && <DraftLoadingOverlay />}
           
-          {/* Quick add card — just outside the right edge, vertically centered */}
+          {/* Quick add card — just outside the right edge, vertically
+              centered. Opens the format chooser in the Cards gallery. */}
           <button
-            onClick={addCard}
+            onClick={() => startFormat('add')}
             title="Add card"
             className="absolute top-1/2 -translate-y-1/2 w-8 h-8 rounded-[6px] border border-emerald-400 bg-emerald-400/10 hover:bg-emerald-400/20 text-emerald-400 flex items-center justify-center transition-colors active:scale-95 mr-2"
             style={{ right: -ADD_CARD_REACH }}>
             
             <Plus size={16} />
           </button>
+          {/* Paste: under the add button while an element is copied. */}
+          {copiedElement && (
+            <button
+              onClick={pasteElement}
+              title="Paste"
+              aria-label="Paste"
+              className="absolute top-1/2 translate-y-[24px] w-8 h-8 rounded-[6px] border border-white/30 bg-white/10 hover:bg-white/20 text-white/80 flex items-center justify-center transition-colors active:scale-95 mr-2"
+              style={{ right: -ADD_CARD_REACH }}>
+              <Clipboard size={16} />
+            </button>
+          )}
         </div>
         }
       </div>
 
       {/* Bottom Island — mobile: bottom; desktop: left column */}
       <div className="order-2 md:order-1 md:w-[360px] md:h-full flex-shrink-0 flex flex-col">
+      {/* Format chooser open: a tap anywhere outside the lit gallery cancels.
+          Just under the panel's lit area (z-60, BottomIsland); at page level
+          so the desktop card's transform can't trap it. */}
+      {formatPicker && createPortal(
+        <div className="fixed inset-0 z-[59]" onClick={() => setFormatPicker(null)} />,
+        document.body
+      )}
       <BottomIsland
         islandHeight={islandHeight}
         onDragIsland={handleIslandDrag}
@@ -1468,8 +1673,14 @@ export default function StoryCreator() {
         onRemoveMediaByUrl={removeMediaByUrl}
         onDuplicateElement={duplicateElement}
         onDuplicateElementToCard={duplicateElementToCard}
+        onCopyElement={copyElement}
         onReorderElements={reorderTextElements}
         onApplyTemplate={handleApplyTemplate}
+        templateCardSize={templateCardSize}
+        formatPicker={formatPicker}
+        onStartFormat={startFormat}
+        onPickFormat={pickFormat}
+        onCancelFormat={() => setFormatPicker(null)}
         initialCardsTab={editStory || cardsTabVisitedRef.current ? 'Gallery' : 'Templates'}
         cardResetToken={cardResetToken}
         appliedTemplateId={appliedTemplateId}
@@ -1495,7 +1706,7 @@ export default function StoryCreator() {
         tokens={colorTokens}
         onClose={() => setShowPostFlow(false)}
         onPublishStart={cancelAutosave}
-        onPublished={(username) => navigate(`/${username}`)} />
+        onPublished={(username, postId) => navigate(`/${username}`, { state: postId ? { shareStory: postId } : undefined })} />
 
       }
 

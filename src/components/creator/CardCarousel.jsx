@@ -1,6 +1,8 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
 import { ChevronLeft, ChevronRight } from '@/components/icons';
 import CardThumb from '@/components/creator/CardThumb';
+import { useCardFormat } from '@/components/creator/CardFormatContext';
+import { cardSizeOf, getCardSize } from '@/lib/cardGeometry';
 
 // Custom transform-based carousel with scroll-intent passthrough:
 // - Touch: touch-action: pan-y lets vertical swipes scroll the page natively;
@@ -8,13 +10,30 @@ import CardThumb from '@/components/creator/CardThumb';
 //   horizontal gestures.
 // - Wheel: vertical wheel always passes through to the page; only significant
 //   horizontal (trackpad) wheel moves the carousel.
-export default function CardCarousel({ cards, onTap, tokens }) {
+// onActiveCardChange(index): called with the card in view after each swipe
+// (and 0 at first), for view counting.
+export default function CardCarousel({ cards, onTap, tokens, onActiveCardChange }) {
   const viewportRef = useRef(null);
   const trackRef = useRef(null);
   const [offset, setOffset] = useState(0);
   const [cardW, setCardW] = useState(320);
   const [dragging, setDragging] = useState(false);
   const drag = useRef(null);
+  // A story can mix card sizes (decision 45). Like the builder, every card
+  // is fitted inside one fixed slot, here the cover card's shape, centred:
+  // the carousel keeps its height while swiping, instead of jumping to the
+  // tallest card and leaving gaps under the others. Cards saved without a
+  // size take the story's.
+  const fallbackSize = useCardFormat();
+  const ratioOf = (card) => {
+    const { width, height } = getCardSize(cardSizeOf(card, fallbackSize));
+    return height / width;
+  };
+  const slotRatio = ratioOf(cards?.[0]);
+  const fitted = (card) => {
+    const w = Math.min(cardW, (cardW * slotRatio) / ratioOf(card));
+    return { width: w, height: w * ratioOf(card) };
+  };
 
   // Reset/clamp when the card set changes or viewport resizes
   const clamp = useCallback((v) => {
@@ -49,6 +68,13 @@ export default function CardCarousel({ cards, onTap, tokens }) {
     if (vp) ro.observe(vp);
     return () => ro.disconnect();
   }, [cards?.length]);
+
+  // The card in view. Hooks must run before the early return below, so this
+  // is worked out here as well as for the progress bars further down.
+  const shownIndex = Math.max(0, Math.min((cards?.length || 1) - 1, Math.round(-offset / (cardW + 12))));
+  const onActiveRef = useRef(onActiveCardChange);
+  onActiveRef.current = onActiveCardChange;
+  useEffect(() => { if (cards?.length) onActiveRef.current?.(shownIndex); }, [shownIndex, cards?.length]);
 
   if (!cards?.length) return null;
 
@@ -158,12 +184,12 @@ export default function CardCarousel({ cards, onTap, tokens }) {
         >
           {cards.map((card) => (
             <div key={card.id} data-card-item className="flex-shrink-0" style={{ width: '100%' }}>
-              <div
-                className="relative w-full overflow-hidden rounded-2xl"
-                style={{ paddingTop: '100%', boxShadow: '0 2px 12px rgba(0,0,0,0.08)' }}
-              >
-                <div className="absolute inset-0">
-                  <CardThumb card={card} displaySize={cardW} autoplay tokens={tokens} />
+              <div className="relative w-full" style={{ paddingTop: `${slotRatio * 100}%` }}>
+                <div
+                  className="absolute inset-0 m-auto overflow-hidden rounded-2xl"
+                  style={{ ...fitted(card), boxShadow: '0 2px 12px rgba(0,0,0,0.08)' }}
+                >
+                  <CardThumb card={card} displaySize={fitted(card).width} autoplay tokens={tokens} />
                 </div>
               </div>
             </div>

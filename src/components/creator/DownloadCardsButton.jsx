@@ -3,16 +3,20 @@ import { createPortal } from 'react-dom';
 import { Download } from '@/components/icons';
 import PixelSpinner from '@/components/ui/PixelSpinner';
 import CardThumb from '@/components/creator/CardThumb';
-import { EXPORT_SIZE, saveCardImages } from '@/lib/cardExport';
+import { saveCardImages, saveCardsPdf } from '@/lib/cardExport';
+import { useCardFormat } from '@/components/creator/CardFormatContext';
+import { cardSizeOf, getCardSize } from '@/lib/cardGeometry';
+import { trackEvent } from '@/lib/analytics';
 
-// "Download all cards as images" — admin-only for now (planned premium
-// feature). The caller decides visibility; this renders nothing about who
-// may use it. It's a purely client-side render of cards the viewer can
-// already see, so there's nothing to protect server-side.
+// "Download all cards as images" — a Premium feature on the share screen
+// (decisions 50, 53). The caller decides visibility; this renders nothing
+// about who may use it. It's a purely client-side render of cards the
+// viewer can already see, so there's nothing to protect server-side.
 //
 // How it works: while exporting, every card is rendered once more through
 // CardThumb (the same renderer as the preview and the published card, so
-// the export matches what people see) at EXPORT_SIZE in a hidden layer,
+// the export matches what people see) at the story's export size
+// (CARD_SIZES: 1080×1080 for 1:1, 1080×1350 for 4:5) in a hidden layer,
 // then each node is rasterised with html-to-image (SVG foreignObject — the
 // browser itself paints the card, so object-fit crops, transforms and text
 // effects come out right, unlike html2canvas).
@@ -78,7 +82,9 @@ async function loadCardFonts(cards) {
 
 // autoStart: begin exporting on mount (used by the profile story menu, where
 // the menu tap itself is the intent). onDone: called after files are saved.
-export default function DownloadCardsButton({ cards, tokens, title, className = '', autoStart = false, onDone }) {
+// label: the idle button text (default "Download all N cards as images").
+// format: 'images' (PNG files) or 'pdf' (one PDF, a page per card).
+export default function DownloadCardsButton({ cards, tokens, title, className = '', autoStart = false, onDone, label: idleLabel, format = 'images' }) {
   const [status, setStatus] = useState(autoStart ? 'rendering' : 'idle'); // idle | rendering | error
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState('');
@@ -88,10 +94,17 @@ export default function DownloadCardsButton({ cards, tokens, title, className = 
   // restart (and strand) the running export.
   const titleRef = useRef(title);
   titleRef.current = title;
+  // The story's fallback size, for cards saved without their own.
+  const fallbackSize = useCardFormat();
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
 
   const exportable = (cards || []).filter(Boolean);
+  // Each card exports at its own size (1080×1350 for 4:5, 1920×1080 for
+  // 16:9…); the hidden layer is as big as the largest.
+  const sizes = exportable.map((card) => getCardSize(cardSizeOf(card, fallbackSize)));
+  const layerWidth = Math.max(0, ...sizes.map((z) => z.exportWidth));
+  const layerHeight = Math.max(0, ...sizes.map((z) => z.exportHeight));
 
   useEffect(() => {
     if (status !== 'rendering' || runRef.current) return;
@@ -123,8 +136,6 @@ export default function DownloadCardsButton({ cards, tokens, title, className = 
         const { toBlob, getFontEmbedCSS } = await import('html-to-image');
         const nodes = Array.from(layer.querySelectorAll('[data-export-card]'));
         const options = {
-          width: EXPORT_SIZE,
-          height: EXPORT_SIZE,
           pixelRatio: 1,
           // Bypass the cache: an image first loaded by a plain <img> can be
           // cached without CORS headers and then fail the CORS re-fetch.
@@ -144,13 +155,16 @@ export default function DownloadCardsButton({ cards, tokens, title, className = 
         for (let i = 0; i < nodes.length; i++) {
           if (cancelled) return;
           setProgress(i);
-          const blob = await toBlob(nodes[i], options);
+          const { exportWidth, exportHeight } = sizes[i];
+          const blob = await toBlob(nodes[i], { ...options, width: exportWidth, height: exportHeight });
           if (!blob) throw new Error(`Card ${i + 1} could not be rendered.`);
           blobs.push(blob);
         }
         if (cancelled) return;
         setProgress(nodes.length);
-        await saveCardImages(blobs, titleRef.current);
+        if (format === 'pdf') await saveCardsPdf(blobs, sizes, titleRef.current);
+        else await saveCardImages(blobs, titleRef.current);
+        trackEvent(format === 'pdf' ? 'download_pdf' : 'download_images');
         setStatus('idle');
         onDoneRef.current?.();
       } catch (e) {
@@ -176,7 +190,7 @@ export default function DownloadCardsButton({ cards, tokens, title, className = 
   const busy = status === 'rendering';
   const label = busy
     ? `Rendering ${Math.min(progress + 1, exportable.length)}/${exportable.length}…`
-    : exportable.length === 1 ? 'Download card as image' : `Download all ${exportable.length} cards as images`;
+    : idleLabel || (exportable.length === 1 ? 'Download card as image' : `Download all ${exportable.length} cards as images`);
 
   return (
     <div className={className}>
@@ -188,7 +202,6 @@ export default function DownloadCardsButton({ cards, tokens, title, className = 
       >
         {busy ? <PixelSpinner size={14} /> : <Download size={16} />}
         <span>{label}</span>
-        <span className="ml-1 text-[10px] font-semibold uppercase tracking-wider text-gray-400">Admin</span>
       </button>
       {status === 'error' && message && <p className="mt-2 text-xs text-red-500">{message}</p>}
 
@@ -200,15 +213,15 @@ export default function DownloadCardsButton({ cards, tokens, title, className = 
         <div
           ref={layerRef}
           aria-hidden="true"
-          style={{ position: 'fixed', top: 0, left: 0, opacity: 0, pointerEvents: 'none', zIndex: -1, overflow: 'hidden', width: EXPORT_SIZE, height: EXPORT_SIZE }}
+          style={{ position: 'fixed', top: 0, left: 0, opacity: 0, pointerEvents: 'none', zIndex: -1, overflow: 'hidden', width: layerWidth, height: layerHeight }}
         >
           {exportable.map((card, i) => (
             <div
               key={card.id || i}
               data-export-card
-              style={{ position: 'absolute', top: 0, left: 0, width: EXPORT_SIZE, height: EXPORT_SIZE }}
+              style={{ position: 'absolute', top: 0, left: 0, width: sizes[i].exportWidth, height: sizes[i].exportHeight }}
             >
-              <CardThumb card={card} displaySize={EXPORT_SIZE} tokens={tokens} />
+              <CardThumb card={card} displaySize={sizes[i].exportWidth} tokens={tokens} />
             </div>
           ))}
         </div>,

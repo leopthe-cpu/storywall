@@ -4,6 +4,7 @@ import { ImagePanel } from '@/components/signup/SidePanel';
 import { AuthColumn, AuthInput, AuthButton, OtpInput, authErrorMessage, finishAuth } from '@/components/auth/AuthShared';
 import { requestPasswordReset, verifyPasswordResetCode, setNewPassword } from '@/api/storywallApi';
 import useDocumentTitle from '@/lib/useDocumentTitle';
+import { CaptchaWidget, useCaptchaToken } from '@/components/auth/Captcha';
 
 // /signin/reset — "Forgot password?" by email code (replaces Base44's hosted
 // reset page; code instead of a link, approved by Oz). Two-part path so it
@@ -27,29 +28,34 @@ export default function ResetPassword() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [resent, setResent] = useState(false);
+  // One check for sending the code, another on the code screen for resending.
+  const captcha = useCaptchaToken();
 
   const sendCode = async (e) => {
     e.preventDefault();
-    if (!email.trim()) return;
+    if (!email.trim() || !captcha.ready) return;
     setBusy(true);
     setError('');
     try {
-      await requestPasswordReset(email.trim());
+      await requestPasswordReset(email.trim(), captcha.token);
       setStage('code');
     } catch (err) {
       setError(authErrorMessage(err, "Couldn't send the code. Try again."));
     }
+    captcha.reset();
     setBusy(false);
   };
 
   const resend = async () => {
     setError('');
+    if (!captcha.ready) { setError('Complete the security check first.'); return; }
     try {
-      await requestPasswordReset(email.trim());
+      await requestPasswordReset(email.trim(), captcha.token);
       setResent(true);
     } catch (err) {
       setError(authErrorMessage(err, "Couldn't resend the code. Try again in a minute."));
     }
+    captcha.reset();
   };
 
   // A correct code signs the user in with a recovery session, which is what
@@ -95,7 +101,8 @@ export default function ResetPassword() {
             </div>
             <AuthInput label="Email" type="email" value={email} onChange={setEmail} placeholder="you@example.com" autoComplete="email" autoFocus />
             {error && <p className="text-red-500 text-sm">{error}</p>}
-            <AuthButton disabled={!email.trim()} busy={busy} busyLabel="Sending…">Send code</AuthButton>
+            <CaptchaWidget ref={captcha.ref} onToken={captcha.onToken} />
+            <AuthButton disabled={!email.trim() || !captcha.ready} busy={busy} busyLabel="Sending…">Send code</AuthButton>
             <div className="text-center text-sm">
               {changing ? (
                 <Link to={from} className="text-[#6B6964] hover:text-[#262624]">Cancel</Link>
@@ -115,6 +122,7 @@ export default function ResetPassword() {
             <OtpInput value={code} onChange={setCode} length={6} autoFocus light />
             {error && <p className="text-red-500 text-sm">{error}</p>}
             <AuthButton disabled={code.length < 6} busy={busy} busyLabel="Checking…">Confirm code</AuthButton>
+            {!resent && <CaptchaWidget ref={captcha.ref} onToken={captcha.onToken} />}
             <div className="flex justify-between text-sm">
               <button type="button" onClick={() => { setStage('email'); setCode(''); setError(''); setResent(false); }} className="text-[#6B6964] hover:text-[#262624]">Use a different email</button>
               <button type="button" onClick={resend} disabled={resent} className="text-[#262624] font-medium underline disabled:no-underline disabled:text-[#8A877F]">

@@ -11,10 +11,12 @@ import TrimPanel from '@/components/creator/panels/TrimPanel';
 import SizeStepper from '@/components/creator/SizeStepper';
 import PixelSpinner from '@/components/ui/PixelSpinner';
 import { REFERENCE_CARD_SIZE } from '@/lib/cardGeometry';
+import { useCardSize } from '../CardFormatContext';
 import { getImageDisplayDims } from '@/lib/imageLayout';
 import { ENABLE_VIDEO_AND_AUDIO } from '@/lib/featureFlags';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { optimizeImageFile, withTimeout } from '@/lib/imageOptimize';
+import { heicToJpeg, HEIC_FAILED_MESSAGE } from '@/lib/heicConvert';
 import { useToast } from '@/components/ui/use-toast';
 
 // Uploads can stall on a bad connection with no error ever firing — this
@@ -106,7 +108,9 @@ function getMediaDuration(file) {
   });
 }
 
-export default function MediaPanel({ selectedElement, onUpdateElement, onUpdateElementById, onAddElement, onDeleteElement, currentCard, currentCardIndex, onSelectElement, onDuplicateElementToCard, onUpdateCard, cards = [], onNavigate, onRemoveMediaByUrl, galleryResetToken }) {
+export default function MediaPanel({ selectedElement, onUpdateElement, onUpdateElementById, onAddElement, onDeleteElement, currentCard, currentCardIndex, onSelectElement, onDuplicateElementToCard, onUpdateCard, cards = [], onNavigate, onRemoveMediaByUrl, galleryResetToken, onCopyElement }) {
+  // Height of the card on screen ("Fit to card" covers it).
+  const refHeight = useCardSize(currentCard).height;
   const isMobile = useIsMobile();
   const { toast } = useToast();
   const [tab, setTab] = useState('gallery');
@@ -160,12 +164,25 @@ export default function MediaPanel({ selectedElement, onUpdateElement, onUpdateE
     if (selectedElement) setTab(defaultTabForType(selectedElement.type));
   }, [selectedElement?.id]);
 
-  const handleUpload = async (file) => {
-    if (!file) return;
-    const mtype = detectMediaType(file);
+  const handleUpload = async (picked) => {
+    if (!picked) return;
+    const mtype = detectMediaType(picked);
     if (!ENABLE_VIDEO_AND_AUDIO && mtype !== 'image') return;
     setUploading(true);
     setShowAddOptions(false);
+    // iPhone (HEIC) photos become JPEGs first, so the preview and the
+    // upload are a picture every browser can show (heicConvert.js).
+    let file = picked;
+    if (mtype === 'image') {
+      try {
+        file = await heicToJpeg(picked);
+      } catch (e) {
+        console.error(e);
+        setUploading(false);
+        toast({ variant: 'destructive', ...HEIC_FAILED_MESSAGE });
+        return;
+      }
+    }
 
     // Optimistic preview: place the element on the card right away using a
     // local blob URL for the picked file, instead of waiting on the full
@@ -238,9 +255,18 @@ export default function MediaPanel({ selectedElement, onUpdateElement, onUpdateE
 
   // Replace the selected element's image with a newly uploaded file.
   // Also saves the new file to the media gallery.
-  const handleReplaceUpload = async (file) => {
-    if (!file || !selectedElement) return;
+  const handleReplaceUpload = async (picked) => {
+    if (!picked || !selectedElement) return;
     setUploading(true);
+    let file;
+    try {
+      file = await heicToJpeg(picked); // see handleUpload
+    } catch (e) {
+      console.error(e);
+      setUploading(false);
+      toast({ variant: 'destructive', ...HEIC_FAILED_MESSAGE });
+      return;
+    }
     const targetId = selectedElement.id;
     const previousUrl = selectedElement.image_url;
     // Update by id throughout, not the selection-bound onUpdateElement —
@@ -435,19 +461,21 @@ export default function MediaPanel({ selectedElement, onUpdateElement, onUpdateE
     // which cropped the photo invisibly and then jumped shape on the first
     // corner drag. From here the user can enlarge it and drag it in any
     // direction; only what's inside the card shows.
+    // On a non-square card (4:5) "cover" means the photo is at least as
+    // wide AND as tall as the card, whichever needs the bigger scale.
     if (value === 'fill') {
-      const refSize = REFERENCE_CARD_SIZE;
+      const cw = REFERENCE_CARD_SIZE, ch = refHeight;
       const nw = selectedElement?.naturalWidth, nh = selectedElement?.naturalHeight;
-      let w = refSize, h = refSize;
+      let w = cw, h = ch;
       if (nw && nh) {
-        const a = nw / nh;
-        if (a >= 1) { h = refSize; w = Math.round(refSize * a); }
-        else { w = refSize; h = Math.round(refSize / a); }
+        const s = Math.max(cw / nw, ch / nh);
+        w = Math.round(nw * s);
+        h = Math.round(nh * s);
       }
       onUpdateElement({
         crop_ratio: 'original',
-        x: Math.round(((refSize - w) / 2 / refSize) * 10000) / 100,
-        y: Math.round(((refSize - h) / 2 / refSize) * 10000) / 100,
+        x: Math.round(((cw - w) / 2 / cw) * 10000) / 100,
+        y: Math.round(((ch - h) / 2 / ch) * 10000) / 100,
         displayWidth: w, displayHeight: h,
         clipTop: 0, clipBottom: 0, clipLeft: 0, clipRight: 0,
         zoom: 100, focalX: 50, focalY: 50,
@@ -482,10 +510,11 @@ export default function MediaPanel({ selectedElement, onUpdateElement, onUpdateE
       const { displayWidth: oldW, displayHeight: oldH } = getImageDisplayDims(selectedElement, ref);
       const visW = Math.max(20, oldW - (selectedElement.clipLeft || 0) - (selectedElement.clipRight || 0));
       const visH = Math.max(20, oldH - (selectedElement.clipTop || 0) - (selectedElement.clipBottom || 0));
+      // x is a % of the card's width, y a % of its height.
       const cx = (selectedElement.x ?? 0) + (visW / ref * 100) / 2;
-      const cy = (selectedElement.y ?? 0) + (visH / ref * 100) / 2;
+      const cy = (selectedElement.y ?? 0) + (visH / refHeight * 100) / 2;
       updates.x = Math.round((cx - (updates.displayWidth / ref * 100) / 2) * 100) / 100;
-      updates.y = Math.round((cy - (updates.displayHeight / ref * 100) / 2) * 100) / 100;
+      updates.y = Math.round((cy - (updates.displayHeight / refHeight * 100) / 2) * 100) / 100;
     }
     onUpdateElement(updates);
   };
@@ -684,6 +713,12 @@ export default function MediaPanel({ selectedElement, onUpdateElement, onUpdateE
                         </span>
                       ))}
                       <ThumbMenu
+                        onCopy={onCopyElement && item.placements.length ? () => {
+                          // The copy on this card if there is one, else the first.
+                          const p = item.placements.find((pl) => pl.cardIndex === currentCardIndex) || item.placements[0];
+                          const el = cards[p.cardIndex]?.elements?.find((e) => e.id === p.elementId);
+                          if (el) onCopyElement(el);
+                        } : undefined}
                         onReorder={() => setReorderMode(true)}
                         onDelete={() => deleteMedia(item)}
                         addToCard={{

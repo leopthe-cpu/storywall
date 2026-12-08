@@ -1,22 +1,27 @@
-import { useState, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
-import { getMe, getWall, updatePost, deletePost, reorderPosts, getPostForEditing } from '@/api/storywallApi';
-import { Plus, Share2, Pencil, SelectFace3d, X } from '@/components/icons';
+import { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from 'react';
+import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
+import { getMe, getWall, updatePost, deletePost, reorderPosts, getPostForEditing, myStoryViewTotals } from '@/api/storywallApi';
+import { Plus, Share2, SelectFace3d, X } from '@/components/icons';
 import { motion, AnimatePresence } from 'framer-motion';
 import StoryCard from '@/components/profile/StoryCard';
 import StoryKebab from '@/components/profile/StoryKebab';
 import DeleteStoryModal from '@/components/profile/DeleteStoryModal';
-import EditProfileModal from '@/components/profile/EditProfileModal';
 import BurgerMenu from '@/components/profile/BurgerMenu';
+import { wallThemeVars, wallTopbarIsLight } from '@/lib/wallTheme';
 import { useToast } from '@/components/ui/use-toast';
 import ProfileEmptyState from '@/components/profile/ProfileEmptyState';
 import ShareUrlModal from '@/components/profile/ShareUrlModal';
+import ShareStorySheet from '@/components/profile/ShareStorySheet';
+import { shareAfterPublishSkipped } from '@/lib/shareStory';
+import { captureVisitSource, withVia } from '@/lib/visitSource';
 import CopyToast from '@/components/profile/CopyToast';
 import WriteGenerateToggle from '@/components/creator/WriteGenerateToggle';
 import { aiCarouselBuilderEnabled } from '@/lib/featureFlags';
 import PrivateProfileState from '@/components/profile/PrivateProfileState';
 import NotFoundProfileState from '@/components/profile/NotFoundProfileState';
 import LazyMount from '@/components/profile/LazyMount';
+import { CardFormatProvider } from '@/components/creator/CardFormatContext';
+import { cardAspectRatio, cardSizeOf } from '@/lib/cardGeometry';
 import { ProfileHeroCard, ProfileInfo } from '@/components/profile/ProfileHeader';
 import PageLoader from '@/components/ui/PageLoader';
 import useDocumentTitle from '@/lib/useDocumentTitle';
@@ -48,20 +53,21 @@ const DESKTOP_BLOCK_WIDTH = DESKTOP_CARD_MAX_WIDTH * 2 + DESKTOP_COLUMN_GAP;
 const DESKTOP_CONTAINER_WIDTH = DESKTOP_BLOCK_WIDTH + 2 * 32;
 
 // Near-black used for the top bar's label and icons so they read as one set.
-const HEADER_INK = '#262624';
+const HEADER_INK = 'var(--wall-topbar)';
 
 // (Template demo content removed — every profile now shows only its own real data.)
 
 // ── Main component ─────────────────────────────────────────────────────────
 
 export default function PublicProfile() {
-  const { username } = useParams();
+  // storyId: a shared story's link (/:username/:storyId) opens the wall on it.
+  const { username, storyId } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const [profileUser, setProfileUser] = useState(null);
   const [posts, setPosts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [profileStatus, setProfileStatus] = useState('loading');
-  const [showEdit, setShowEdit] = useState(false);
   // Top bar: invisible over the page at rest, frosted glass once the page
   // scrolls (see the bar below).
   const [scrolled, setScrolled] = useState(false);
@@ -75,13 +81,21 @@ export default function PublicProfile() {
   const [profile, setProfile] = useState(null);
   const [reorderMode, setReorderMode] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(null);
-  // Story whose cards are being exported as images (admin-only).
+  // Story whose cards are being exported as images (Premium, decision 53).
   const [downloadPost, setDownloadPost] = useState(null);
+  // Story shown in "Share your story" (decision 53); afterPublish when it
+  // opened by itself right after publishing.
+  const [sharePost, setSharePost] = useState(null);
   const [showShareModal, setShowShareModal] = useState(false);
   const [showCopyToast, setShowCopyToast] = useState(false);
   const [authUserId, setAuthUserId] = useState(null);
   const [isPremium, setIsPremium] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [isLifetime, setIsLifetime] = useState(false);
+  // Profile colours being tried in Settings, shown live before saving.
+  const [themePreview, setThemePreview] = useState(null);
+  // Lifetime: the owner's unique views per story, { [post id]: count }.
+  const [viewTotals, setViewTotals] = useState(null);
   const [showNewStoryToggle, setShowNewStoryToggle] = useState(false);
   const { toast } = useToast();
 
@@ -147,6 +161,7 @@ export default function PublicProfile() {
         // show/hide UI here; the server functions are the real gate.
         setIsAdmin(!!user?.is_admin);
         setIsPremium(!!user?.is_premium);
+        setIsLifetime(!!user?.is_lifetime);
       })
       .catch(() => setAuthUserId(null));
   }, []);
@@ -161,6 +176,18 @@ export default function PublicProfile() {
     setProfile(profileUser);
   }, [profileUser]);
 
+  // A Lifetime owner sees each story's unique views on their own wall.
+  useEffect(() => {
+    if (!isOwner || !isLifetime) { setViewTotals(null); return; }
+    myStoryViewTotals().then(setViewTotals).catch(() => setViewTotals(null));
+  }, [isOwner, isLifetime, username]);
+  // Visitors' views are counted; the owner's never are (the server checks
+  // too), and template placeholders aren't stories.
+  const storyViewProps = (post) => ({
+    trackViews: !isOwner && !String(post.id).startsWith('tpl'),
+    uniqueViews: viewTotals ? (viewTotals[post.id] ?? 0) : undefined,
+  });
+
   const allTags = [...new Set(posts.flatMap(p => p.tags || []))];
   // Pinned skills are only shown if at least one currently-published story
   // backs them. Stored pins for skills whose only story was archived/deleted
@@ -170,12 +197,15 @@ export default function PublicProfile() {
 
   const [selectedTags, setSelectedTags] = useState([]);
   const toggleTag = (tag) => setSelectedTags(prev => prev.includes(tag) ? prev.filter(t => t !== tag) : [...prev, tag]);
-  // Display order: explicit display_order ascending, then stories without an
-  // explicit order fall back to created_at descending (newest first).
+  // Display order: pinned stories first (latest pin first, decision 51),
+  // then explicit display_order ascending, then stories without an explicit
+  // order by created_at descending (newest first).
   const sortedPosts = useMemo(() => {
-    const withOrder = posts.filter(p => p.display_order != null).sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
-    const withoutOrder = posts.filter(p => p.display_order == null).sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
-    return [...withOrder, ...withoutOrder];
+    const pinned = posts.filter(p => p.pinned_at).sort((a, b) => new Date(b.pinned_at) - new Date(a.pinned_at));
+    const rest = posts.filter(p => !p.pinned_at);
+    const withOrder = rest.filter(p => p.display_order != null).sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
+    const withoutOrder = rest.filter(p => p.display_order == null).sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+    return [...pinned, ...withOrder, ...withoutOrder];
   }, [posts]);
   const visiblePosts = selectedTags.length === 0
     ? sortedPosts
@@ -201,7 +231,7 @@ export default function PublicProfile() {
   }, [selectedTags]);
 
   const handleShare = async () => {
-    const url = `${window.location.origin}/${username}`;
+    const url = withVia(`${window.location.origin}/${username}`);
     try {
       await navigator.clipboard.writeText(url);
       setShowCopyToast(true);
@@ -211,12 +241,55 @@ export default function PublicProfile() {
     }
   };
 
-  const handleShareStory = (post) => {
-    const url = `${window.location.origin}/${username}/${post.id}`;
-    navigator.clipboard.writeText(url)
-      .then(() => toast({ description: 'Link copied' }))
-      .catch(() => {});
-  };
+  // Traffic sources (decision 53): note where this visit came from, then
+  // drop ?via= from the address bar so it isn't copied on with the link.
+  useEffect(() => {
+    const rest = captureVisitSource(location.search);
+    if (rest != null) navigate({ pathname: location.pathname, search: rest }, { replace: true, state: location.state });
+  }, []);
+
+  // Right after a publish, the builder sends the story's id along: open
+  // "Share your story" for it (unless the owner chose not to see it again),
+  // then drop it from the history entry so a reload or Back doesn't reopen it.
+  const justPublished = location.state?.shareStory;
+  useEffect(() => {
+    if (!justPublished || !isOwner) return;
+    const post = posts.find((p) => p.id === justPublished);
+    if (!post) return;
+    if (!shareAfterPublishSkipped()) setSharePost({ post, afterPublish: true });
+    navigate(location.pathname, { replace: true, state: null });
+  }, [justPublished, isOwner, posts]);
+
+  // A story link: bring that story into view once the wall has loaded.
+  // Stories above it mount and grow as the page scrolls past them (LazyMount,
+  // pictures loading), which pushes it back down, so it is kept centred
+  // while the page settles: on every size change for a few seconds, until
+  // the visitor scrolls themselves.
+  const centredStory = useRef(null);
+  useEffect(() => {
+    if (!storyId || loading || !posts.some((p) => p.id === storyId)) return;
+    // Once per link: later changes to the list (a pin, a reload) don't move the page.
+    if (centredStory.current === storyId) return;
+    centredStory.current = storyId;
+    const visible = () => [...document.querySelectorAll(`[data-story-id="${storyId}"]`)].find((el) => el.offsetParent !== null);
+    const center = () => {
+      const el = visible();
+      if (!el) return;
+      el.dispatchEvent(new CustomEvent('storywall:reveal'));
+      el.scrollIntoView({ behavior: 'auto', block: 'center' });
+    };
+    const frame = requestAnimationFrame(center);
+    const observer = new ResizeObserver(center);
+    observer.observe(document.body);
+    const stop = () => {
+      observer.disconnect();
+      clearTimeout(timer);
+      ['wheel', 'touchstart', 'keydown'].forEach((t) => window.removeEventListener(t, stop));
+    };
+    const timer = setTimeout(stop, 4000);
+    ['wheel', 'touchstart', 'keydown'].forEach((t) => window.addEventListener(t, stop, { passive: true }));
+    return () => { cancelAnimationFrame(frame); stop(); };
+  }, [storyId, loading, posts]);
 
   const handleEditStory = async (post) => navigate('/create', { state: { editStory: await getPostForEditing(post) } });
 
@@ -242,6 +315,25 @@ export default function PublicProfile() {
       console.error('[PublicProfile] archive failed:', e);
       // Revert on failure
       setPosts(prev => [...prev, post]);
+    }
+  };
+
+  // Pin or unpin a story. The 3-pin limit is checked here for a clear
+  // message, and enforced by the database (posts_check_pinned).
+  const togglePin = async (post) => {
+    const pinning = !post.pinned_at;
+    if (pinning && posts.filter(p => p.pinned_at).length >= 3) {
+      toast({ title: 'You can pin up to 3 stories', description: 'Unpin one first.' });
+      return;
+    }
+    const pinned_at = pinning ? new Date().toISOString() : null;
+    setPosts(prev => prev.map(p => (p.id === post.id ? { ...p, pinned_at } : p)));
+    try {
+      await updatePost(post.id, { pinned_at });
+    } catch (e) {
+      console.error('[PublicProfile] pin failed:', e);
+      setPosts(prev => prev.map(p => (p.id === post.id ? { ...p, pinned_at: post.pinned_at ?? null } : p)));
+      toast({ variant: 'destructive', title: pinning ? "Couldn't pin this story" : "Couldn't unpin this story", description: 'Please try again.' });
     }
   };
 
@@ -282,7 +374,10 @@ export default function PublicProfile() {
       onEdit={() => handleEditStory(post)}
       onDelete={() => setPendingDelete(post)}
       onArchive={() => handleArchiveStory(post)}
-      onDownload={isAdmin ? () => setDownloadPost(post) : undefined}
+      onTogglePin={String(post.id).startsWith('tpl') ? undefined : () => togglePin(post)}
+      pinned={!!post.pinned_at}
+      onShare={String(post.id).startsWith('tpl') ? undefined : () => setSharePost({ post, afterPublish: false })}
+      onDownload={isPremium ? () => setDownloadPost(post) : undefined}
     />
   ) : null;
 
@@ -306,8 +401,13 @@ export default function PublicProfile() {
     <div
       className="min-h-screen relative"
       style={{
-        background: '#F4F2EC',
-        backgroundImage: 'linear-gradient(#E6E0D2 1px, transparent 1px), linear-gradient(90deg, #E6E0D2 1px, transparent 1px)',
+        // Wall colours are CSS variables (--wall-*, src/index.css); a
+        // Lifetime supporter's profile colours replace them for this wall
+        // (wallTheme.js). getPublicProfile only returns colours while the
+        // owner has Lifetime.
+        ...wallThemeVars(themePreview ?? profile?.wall_theme),
+        background: 'var(--wall-bg)',
+        backgroundImage: 'linear-gradient(var(--wall-grid) 1px, transparent 1px), linear-gradient(90deg, var(--wall-grid) 1px, transparent 1px)',
         backgroundSize: '38px 38px',
         backgroundPosition: 'center top',
       }}
@@ -321,7 +421,7 @@ export default function PublicProfile() {
           position: 'fixed',
           inset: 0,
           pointerEvents: 'none',
-          background: 'radial-gradient(120% 100% at 50% 0%, transparent 0%, #F4F2EC 72%)',
+          background: 'radial-gradient(120% 100% at 50% 0%, transparent 0%, var(--wall-bg) 72%)',
         }}
       />
 
@@ -340,10 +440,17 @@ export default function PublicProfile() {
           through it as they pass underneath, plus a hairline edge. */}
       <div
         className={`fixed top-0 left-0 right-0 z-30 py-1 border-b transition-[background-color,border-color,box-shadow,backdrop-filter] duration-300 ${
-          scrolled ? 'bg-[#F4F2EC]/55 border-[#E6E0D2]/70 shadow-[0_1px_12px_rgba(38,38,36,0.06)]' : 'bg-transparent border-transparent'
+          scrolled ? 'shadow-[0_1px_12px_rgba(38,38,36,0.06)]' : 'bg-transparent border-transparent'
         }`}
+        // The scrolled tint and edge are the page colours at 55% / 70%
+        // (color-mix, since they're variables: Tailwind's /55 needs a fixed
+        // colour).
         style={scrolled
-          ? { backdropFilter: 'blur(20px) saturate(180%)', WebkitBackdropFilter: 'blur(20px) saturate(180%)' }
+          ? {
+            backgroundColor: 'color-mix(in srgb, var(--wall-bg) 55%, transparent)',
+            borderColor: 'color-mix(in srgb, var(--wall-grid) 70%, transparent)',
+            backdropFilter: 'blur(20px) saturate(180%)', WebkitBackdropFilter: 'blur(20px) saturate(180%)',
+          }
           : { backdropFilter: 'none', WebkitBackdropFilter: 'none' }}
       >
         {/* Logo (wide desktop only): centred halfway between the window's
@@ -355,7 +462,7 @@ export default function PublicProfile() {
           className="hidden lg:block absolute top-1/2 -translate-x-1/2 -translate-y-1/2"
           style={{ left: `calc((100% - ${DESKTOP_BLOCK_WIDTH}px) / 4)` }}
         >
-          <img src="/logo-slash-ink.png" alt="Storywall" className="h-[18px] w-auto" />
+          <img src={wallTopbarIsLight(themePreview ?? profile?.wall_theme) ? '/logo-slash-light.png' : '/logo-slash-ink.png'} alt="Storywall" className="h-[18px] w-auto" />
         </Link>
         <div className="mx-auto px-4 md:px-8 flex items-center justify-between" style={{ maxWidth: DESKTOP_CONTAINER_WIDTH }}>
           <span className="text-sm font-mono tracking-tight" style={{ color: HEADER_INK }}>
@@ -363,7 +470,6 @@ export default function PublicProfile() {
           </span>
           <div className="flex items-center gap-1 -mr-3">
             <IconBtn onClick={handleShare} title="Share"><Share2 size={18} /></IconBtn>
-            {isOwner && <IconBtn onClick={() => setShowEdit(true)} title="Edit profile"><Pencil size={18} /></IconBtn>}
             {isOwner && <IconBtn onClick={() => setShowMenu(true)} title="Settings"><SelectFace3d size={18} /></IconBtn>}
           </div>
         </div>
@@ -382,17 +488,21 @@ export default function PublicProfile() {
             onToggleTag={toggleTag}
           />
         </div>
-        <div className="h-px bg-[#E6E0D2] mx-5 mt-5 mb-6" />
+        <div className="h-px bg-wall-grid mx-5 mt-5 mb-6" />
         <div className={`px-4 pb-20 ${visiblePosts.length === 0 ? 'flex flex-col items-center justify-center min-h-[45vh]' : ''}`}>
           {visiblePosts.length === 0 ? (
             <ProfileEmptyState isOwner={isOwner} hasTagFilter={selectedTags.length > 0} />
           ) : (
             <div className="flex flex-col gap-8">
               {visiblePosts.map((post) => (
-                <LazyMount key={post.id} data-story-id={post.id}>
+                <LazyMount
+                  key={post.id}
+                  data-story-id={post.id}
+                  placeholder={<div className="w-full rounded-2xl bg-wall-skeleton animate-pulse" style={{ aspectRatio: cardAspectRatio(cardSizeOf(post.cards?.[0], post.card_size)) }} />}
+                >
                   {() => (
                     <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
-                      <StoryCard post={post} selectedTags={selectedTags} onToggleTag={toggleTag} kebab={storyKebab(post)} onTap={() => handleStoryTap(post.id)} />
+                      <StoryCard post={post} selectedTags={selectedTags} onToggleTag={toggleTag} kebab={storyKebab(post)} onTap={() => handleStoryTap(post.id)} {...storyViewProps(post)} />
                     </motion.div>
                   )}
                 </LazyMount>
@@ -444,11 +554,11 @@ export default function PublicProfile() {
                     key={post.id}
                     data-story-id={post.id}
                     style={{ maxWidth: DESKTOP_CARD_MAX_WIDTH }}
-                    placeholder={<div className="w-full rounded-2xl bg-[#ECE9E1] animate-pulse" style={{ maxWidth: DESKTOP_CARD_MAX_WIDTH, aspectRatio: '1/1' }} />}
+                    placeholder={<div className="w-full rounded-2xl bg-wall-surface animate-pulse" style={{ maxWidth: DESKTOP_CARD_MAX_WIDTH, aspectRatio: cardAspectRatio(cardSizeOf(post.cards?.[0], post.card_size)) }} />}
                   >
                     {() => (
                       <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }} style={{ maxWidth: DESKTOP_CARD_MAX_WIDTH }}>
-                        <StoryCard post={post} selectedTags={selectedTags} onToggleTag={toggleTag} kebab={storyKebab(post)} onTap={() => handleStoryTap(post.id)} />
+                        <StoryCard post={post} selectedTags={selectedTags} onToggleTag={toggleTag} kebab={storyKebab(post)} onTap={() => handleStoryTap(post.id)} {...storyViewProps(post)} />
                       </motion.div>
                     )}
                   </LazyMount>
@@ -463,7 +573,7 @@ export default function PublicProfile() {
       {isOwner && (
         <button
           onClick={() => aiCarouselBuilderEnabled ? setShowNewStoryToggle(true) : navigate('/create')}
-          className="fixed bottom-6 right-5 z-40 w-12 h-12 bg-[#262624] text-[#F4F2EC] rounded-full flex items-center justify-center shadow-lg hover:bg-[#30302E] active:scale-95 transition-all"
+          className="fixed bottom-6 right-5 z-40 w-12 h-12 bg-wall-btn text-wall-btn-text rounded-full flex items-center justify-center shadow-lg hover:bg-wall-btn-hover active:scale-95 transition-all"
         >
           <Plus size={22} />
         </button>
@@ -482,30 +592,28 @@ export default function PublicProfile() {
         />
       )}
 
-      {/* EDIT PROFILE MODAL */}
-      <AnimatePresence>
-        {showEdit && (
-          <motion.div className="fixed inset-0 z-50" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-            <EditProfileModal
-              profile={profile}
-              allTags={allTags}
-              onClose={() => setShowEdit(false)}
-              onSaved={async (updated) => {
-                setProfile(p => ({ ...p, ...updated }));
-                try {
-                  const freshUser = (await getWall(username))?.user || null;
-                  if (freshUser) setProfileUser({ ...freshUser, ...updated });
-                } catch (e) { /* keep optimistic update */ }
-              }}
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       {/* BURGER MENU */}
       <AnimatePresence>
         {showMenu && (
-          <BurgerMenu user={profileUser} onClose={() => setShowMenu(false)} onArchivesChanged={reloadPosts} />
+          <BurgerMenu
+            user={profileUser}
+            profile={profile}
+            allTags={allTags}
+            access={{ isPremium, isLifetime }}
+            // Settings → Profile saved: show it on the wall at once, then
+            // take the server's copy (e.g. a resolved photo URL).
+            onProfileSaved={async (updated) => {
+              setProfile(p => ({ ...p, ...updated }));
+              try {
+                const freshUser = (await getWall(username))?.user || null;
+                if (freshUser) setProfileUser({ ...freshUser, ...updated });
+              } catch (e) { /* keep optimistic update */ }
+            }}
+            onClose={() => { setShowMenu(false); setThemePreview(null); }}
+            onArchivesChanged={reloadPosts}
+            onThemePreview={setThemePreview}
+            onThemeSaved={(wall_theme) => setProfile((p) => (p ? { ...p, wall_theme } : p))}
+          />
         )}
       </AnimatePresence>
 
@@ -520,7 +628,21 @@ export default function PublicProfile() {
         </Suspense>
       )}
 
-      {/* CARD IMAGE EXPORT (admin-only) — starts on open, closes itself
+      {/* SHARE YOUR STORY (owner, decision 53) */}
+      <AnimatePresence>
+        {sharePost && isOwner && (
+          <ShareStorySheet
+            key={sharePost.post.id}
+            post={sharePost.post}
+            username={profileUser?.username || username}
+            isPremium={isPremium}
+            afterPublish={sharePost.afterPublish}
+            onClose={() => setSharePost(null)}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* CARD IMAGE EXPORT (Premium) — starts on open, closes itself
           once the files are saved; stays open to show any error. */}
       {downloadPost && (
         <div className="fixed inset-x-0 bottom-0 z-50 p-4 flex justify-center pointer-events-none">
@@ -532,14 +654,16 @@ export default function PublicProfile() {
               </button>
             </div>
             <Suspense fallback={null}>
-              <DownloadCardsButton
-                key={downloadPost.id}
-                cards={downloadPost.cards}
-                tokens={downloadPost.color_tokens}
-                title={downloadPost.title}
-                autoStart
-                onDone={() => setDownloadPost(null)}
-              />
+              <CardFormatProvider value={downloadPost.card_size}>
+                <DownloadCardsButton
+                  key={downloadPost.id}
+                  cards={downloadPost.cards}
+                  tokens={downloadPost.color_tokens}
+                  title={downloadPost.title}
+                  autoStart
+                  onDone={() => setDownloadPost(null)}
+                />
+              </CardFormatProvider>
             </Suspense>
           </div>
         </div>
@@ -557,7 +681,7 @@ export default function PublicProfile() {
       {/* SHARE URL MODAL (clipboard fallback) */}
       {showShareModal && (
         <ShareUrlModal
-          url={`${window.location.origin}/${username}`}
+          url={withVia(`${window.location.origin}/${username}`)}
           onClose={() => setShowShareModal(false)}
         />
       )}
@@ -573,7 +697,7 @@ function IconBtn({ onClick, title, children }) {
     <button
       onClick={onClick}
       title={title}
-      className="w-11 h-11 flex items-center justify-center rounded-xl hover:bg-[#ECE9E1] active:bg-[#E6E0D2] transition-colors"
+      className="w-11 h-11 flex items-center justify-center rounded-xl hover:bg-wall-surface active:bg-wall-grid transition-colors"
       style={{ color: HEADER_INK }}
     >
       {children}
